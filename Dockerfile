@@ -10,9 +10,9 @@ ENV UV_COMPILE_BYTECODE=1
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
-COPY requirements.txt .
+COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install -r requirements.txt
+    uv sync --locked --no-install-project
 
 COPY app.py parser.py ./
 COPY templates/ templates/
@@ -42,12 +42,12 @@ ENV VIRTUAL_ENV=/app/.venv
 
 RUN apk add --no-cache gcc musl-dev
 
-COPY requirements.txt .
+COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv pip install -r requirements.txt
+    uv sync --locked --no-install-project --no-editable
 
 # ── prod final ────────────────────────────────────────────────────────────────
-# Minimal runtime: no uv binary, ~150 MB smaller than dev.
+# Minimal runtime: no uv binary, ~93 MB.
 FROM python:3.12-alpine AS prod
 
 WORKDIR /app
