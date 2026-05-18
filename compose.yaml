@@ -12,13 +12,9 @@ services:
     develop:
       watch:
         - action: sync+restart
-          path: ./app.py
-          target: /app/app.py
-        - action: sync+restart
-          path: ./parser.py
-          target: /app/parser.py
-        - action: sync+restart
-          path: ./templates
-          target: /app/templates
+          path: ./src
+          target: /app/src
         - action: rebuild
-          path: ./requirements.txt
+          path: ./pyproject.toml
+        - action: rebuild
+          path: ./uv.lock

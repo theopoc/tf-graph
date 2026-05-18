@@ -14,7 +14,8 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 from flask import Flask, jsonify, render_template, request
-from parser import build_graph
+
+from .parser import build_graph
 
 app = Flask(__name__)
 _tf_root: str | None = None
@@ -47,11 +48,16 @@ def graph():
     return jsonify(result)
 
 
-if __name__ == "__main__":
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tf-root", default=None, help="Path to terraform directory")
     parser.add_argument("--port", type=int, default=5000)
     args = parser.parse_args()
+    global _tf_root
     _tf_root = args.tf_root
     log.info("starting tf-graph port=%d tf_root=%s", args.port, _tf_root or "env/default")
     app.run(host="0.0.0.0", port=args.port, debug=False)
+
+
+if __name__ == "__main__":
+    main()
