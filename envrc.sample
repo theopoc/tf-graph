@@ -1,0 +1,5 @@
+# Copy to .envrc and run: direnv allow
+#
+# Path to the Terraform directory on the host machine.
+# Mounted read-only at /data inside the container.
+export TF_ROOT_HOST=

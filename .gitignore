@@ -18,8 +18,11 @@ lib/
 lib64/
 MANIFEST
 
-# Virtualenv
+# direnv
+.envrc
 .env
+
+# Virtualenv
 .venv
 env/
 venv/
