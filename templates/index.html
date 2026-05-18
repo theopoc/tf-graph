@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>tf-deps</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #1a1b26; --bg2: #16161e; --bg3: #292e42; --bg4: #414868;
+    --fg: #c0caf5; --fg2: #9aa5ce; --fg3: #565f89;
+    --blue: #7aa2f7; --green: #9ece6a; --red: #f7768e;
+    --teal: #73daca; --orange: #ff9e64; --purple: #bb9af7;
+  }
+  body { background: var(--bg); color: var(--fg); font-family: 'JetBrains Mono', 'Fira Code', monospace; display: flex; height: 100vh; overflow: hidden; font-size: 12px; }
+
+  /* ── Sidebar ── */
+  #sidebar {
+    width: 260px; min-width: 260px; background: var(--bg2);
+    border-right: 1px solid var(--bg4); display: flex; flex-direction: column;
+    padding: 14px 12px; gap: 14px; overflow-y: auto;
+  }
+  #sidebar h1 { color: var(--blue); font-size: 14px; letter-spacing: 0.05em; }
+  .label { font-size: 9px; color: var(--fg3); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 5px; }
+  input[type=text] {
+    background: var(--bg3); border: 1px solid var(--bg4); color: var(--fg);
+    padding: 6px 10px; border-radius: 5px; width: 100%; font-size: 11px; font-family: inherit;
+  }
+  input[type=text]::placeholder { color: var(--fg3); }
+  input[type=text]:focus { outline: none; border-color: var(--blue); }
+
+  #group-list { display: flex; flex-wrap: wrap; gap: 5px; }
+  .group-btn {
+    background: var(--bg3); border: 1px solid var(--bg4); color: var(--fg2);
+    padding: 3px 7px; border-radius: 4px; font-size: 9px; cursor: pointer;
+    transition: all 0.12s; font-family: inherit;
+  }
+  .group-btn.active { color: var(--bg); }
+  .group-btn:not(.active) { opacity: 0.4; }
+
+  #node-detail {
+    background: var(--bg3); border-radius: 6px; padding: 10px;
+    font-size: 10px; line-height: 1.7; flex: 1; overflow-y: auto;
+  }
+  #node-detail h3 { color: var(--blue); font-size: 11px; word-break: break-all; margin-bottom: 4px; }
+  #node-detail .node-path { color: var(--fg3); font-size: 9px; margin-bottom: 10px; word-break: break-all; }
+  #node-detail ul { list-style: none; padding-left: 8px; }
+  #node-detail ul li::before { content: "→ "; }
+  .deps-section .label { color: var(--green); }
+  .used-by-section .label { color: var(--red); }
+
+  button.reset {
+    background: var(--bg3); border: 1px solid var(--bg4); color: var(--blue);
+    padding: 6px; border-radius: 5px; cursor: pointer; font-family: inherit;
+    font-size: 11px; width: 100%; transition: background 0.12s;
+  }
+  button.reset:hover { background: var(--bg4); }
+
+  #stats { color: var(--fg3); font-size: 9px; }
+  #click-hint { color: var(--fg3); font-size: 9px; font-style: italic; }
+
+  /* ── Graph ── */
+  #graph-wrap { flex: 1; position: relative; }
+  svg { width: 100%; height: 100%; display: block; }
+
+  .link { fill: none; stroke: var(--bg4); stroke-opacity: 0.7; stroke-width: 1.5; }
+  .link.hl { stroke: var(--blue); stroke-opacity: 1; stroke-width: 2; }
+  .link.dim { stroke-opacity: 0.06; }
+
+  .node circle { cursor: pointer; stroke-width: 2; transition: opacity 0.15s; }
+  .node text { font-size: 10px; fill: var(--fg2); pointer-events: none; user-select: none; }
+  .node.dim circle, .node.dim text { opacity: 0.08; }
+  .node.focused circle { stroke-width: 3; filter: brightness(1.3); }
+
+  #tooltip {
+    position: fixed; background: var(--bg2); border: 1px solid var(--bg4);
+    padding: 7px 10px; border-radius: 5px; font-size: 10px; color: var(--fg);
+    pointer-events: none; z-index: 100; opacity: 0; transition: opacity 0.1s;
+    max-width: 280px; word-break: break-all;
+  }
+</style>
+</head>
+<body>
+
+<div id="sidebar">
+  <h1>⬡ tf-deps</h1>
+
+  <div>
+    <div class="label">Stack filter (server-side)</div>
+    <input type="text" id="stack-filter" placeholder="e.g. workload_api_prod" />
+  </div>
+
+  <div>
+    <div class="label">Local search</div>
+    <input type="text" id="search" placeholder="dim non-matching..." />
+  </div>
+
+  <div>
+    <div class="label">Groups</div>
+    <div id="group-list"></div>
+  </div>
+
+  <button class="reset" id="reset-btn">↺ Reset view</button>
+
+  <div>
+    <div class="label">Node detail</div>
+    <div id="node-detail"><span style="color:var(--fg3)">Click a node</span></div>
+  </div>
+
+  <div id="stats"></div>
+  <div id="click-hint">Click: deps → all neighbors → reset</div>
+</div>
+
+<div id="graph-wrap">
+  <svg id="graph"></svg>
+</div>
+
+<div id="tooltip"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script>
+(async function () {
+  // ── Color ──────────────────────────────────────────────────────────────
+  const COLOR = d3.scaleOrdinal([
+    "#7aa2f7","#9ece6a","#f7768e","#bb9af7","#ff9e64",
+    "#73daca","#e0af68","#7dcfff","#b4f9f8","#c3e88d",
+  ]);
+
+  // ── State ──────────────────────────────────────────────────────────────
+  let graphData = null;
+  let simulation = null;
+  let clickedNode = null;
+  let clickState = 0;   // 0=reset 1=outgoing 2=all-connected
+  let activeGroups = new Set();
+
+  // ── Adjacency (built from raw string IDs) ──────────────────────────────
+  let outgoing = new Map();  // id → [target ids]
+  let incoming = new Map();  // id → [source ids]
+
+  // ── SVG setup ──────────────────────────────────────────────────────────
+  const svgEl = document.getElementById("graph");
+  const svg = d3.select(svgEl);
+
+  let width = svgEl.clientWidth;
+  let height = svgEl.clientHeight;
+
+  // Defs: arrow markers
+  const defs = svg.append("defs");
+  function addMarker(id, color) {
+    defs.append("marker")
+      .attr("id", id)
+      .attr("viewBox", "0 -4 8 8")
+      .attr("refX", 8).attr("refY", 0)
+      .attr("markerWidth", 6).attr("markerHeight", 6)
+      .attr("orient", "auto")
+      .append("path")
+        .attr("d", "M0,-4L8,0L0,4Z")
+        .attr("fill", color);
+  }
+  addMarker("arrow",    "#414868");
+  addMarker("arrow-hl", "#7aa2f7");
+  addMarker("arrow-dim","#414868");
+
+  // Zoom container
+  const zoomG = svg.append("g");
+  const zoom = d3.zoom().scaleExtent([0.05, 8]).on("zoom", (e) => {
+    zoomG.attr("transform", e.transform);
+  });
+  svg.call(zoom).on("dblclick.zoom", null);
+  svg.on("click", onSvgClick);
+
+  // Groups (links and nodes), order matters: links under nodes
+  const linkG = zoomG.append("g").attr("class", "links");
+  const nodeG = zoomG.append("g").attr("class", "nodes");
+
+  // ── Tooltip ────────────────────────────────────────────────────────────
+  const tooltip = document.getElementById("tooltip");
+  function showTip(event, html) {
+    tooltip.innerHTML = html;
+    tooltip.style.opacity = 1;
+    moveTip(event);
+  }
+  function moveTip(event) {
+    const x = event.clientX + 14;
+    const y = event.clientY - 10;
+    tooltip.style.left = Math.min(x, window.innerWidth - 290) + "px";
+    tooltip.style.top = y + "px";
+  }
+  function hideTip() { tooltip.style.opacity = 0; }
+
+  // ── Radius ─────────────────────────────────────────────────────────────
+  function nodeRadius(d) { return Math.max(7, Math.min(22, 7 + d.degree * 1.8)); }
+
+  // ── Load & render ──────────────────────────────────────────────────────
+  async function loadGraph(filterStr) {
+    const url = filterStr ? `/api/graph?filter=${encodeURIComponent(filterStr)}` : "/api/graph";
+    graphData = await fetch(url).then(r => r.json());
+
+    // Build adjacency before simulation mutates links
+    outgoing = new Map(graphData.nodes.map(n => [n.id, []]));
+    incoming = new Map(graphData.nodes.map(n => [n.id, []]));
+    graphData.links.forEach(l => {
+      outgoing.get(l.source)?.push(l.target);
+      incoming.get(l.target)?.push(l.source);
+    });
+
+    activeGroups = new Set(graphData.groups);
+    renderGroupButtons(graphData.groups);
+    document.getElementById("stats").textContent =
+      `${graphData.stats.node_count} stacks · ${graphData.stats.edge_count} edges`;
+
+    renderGraph();
+  }
+
+  function renderGraph() {
+    // Reset state
+    clickedNode = null;
+    clickState = 0;
+    clearNodeDetail();
+    linkG.selectAll("*").remove();
+    nodeG.selectAll("*").remove();
+    if (simulation) simulation.stop();
+
+    const nodes = graphData.nodes.map(d => ({ ...d }));
+    const links = graphData.links.map(d => ({ ...d }));
+
+    width = svgEl.clientWidth;
+    height = svgEl.clientHeight;
+
+    // Simulation
+    simulation = d3.forceSimulation(nodes)
+      .force("link", d3.forceLink(links).id(d => d.id).distance(d => 130).strength(0.4))
+      .force("charge", d3.forceManyBody().strength(-350))
+      .force("center", d3.forceCenter(width / 2, height / 2))
+      .force("collide", d3.forceCollide().radius(d => nodeRadius(d) + 20));
+
+    // Links
+    const link = linkG.selectAll("line")
+      .data(links)
+      .join("line")
+        .attr("class", "link")
+        .attr("marker-end", "url(#arrow)");
+
+    // Nodes
+    const node = nodeG.selectAll("g")
+      .data(nodes)
+      .join("g")
+        .attr("class", "node")
+        .call(dragBehavior(simulation));
+
+    node.append("circle")
+      .attr("r", d => nodeRadius(d))
+      .attr("fill", d => COLOR(d.group))
+      .attr("stroke", d => d3.color(COLOR(d.group)).darker(0.6));
+
+    node.append("text")
+      .attr("dy", "0.35em")
+      .attr("x", d => nodeRadius(d) + 4)
+      .text(d => d.label.split("/").pop());
+
+    // Interactions
+    node
+      .on("mouseover", (e, d) => showTip(e,
+        `<strong>${d.label}</strong><br><span style="color:#565f89">${d.id}</span><br>group: ${d.group}<br>degree: ${d.degree}`
+      ))
+      .on("mousemove", moveTip)
+      .on("mouseout", hideTip)
+      .on("click", (e, d) => onNodeClick(e, d, node, link));
+
+    // Apply group filter on render
+    applyGroupFilter(node, link);
+
+    // Tick
+    simulation.on("tick", () => {
+      link
+        .attr("x1", d => d.source.x)
+        .attr("y1", d => d.source.y)
+        .attr("x2", d => adjustEnd(d.source, d.target, nodeRadius(d.target) + 9).x)
+        .attr("y2", d => adjustEnd(d.source, d.target, nodeRadius(d.target) + 9).y);
+      node.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+
+    // Auto-fit after settling
+    simulation.on("end", () => fitGraph());
+  }
+
+  function adjustEnd(src, tgt, offset) {
+    const dx = tgt.x - src.x;
+    const dy = tgt.y - src.y;
+    const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+    return { x: tgt.x - (dx / dist) * offset, y: tgt.y - (dy / dist) * offset };
+  }
+
+  // ── Fit graph to viewport ──────────────────────────────────────────────
+  function fitGraph() {
+    const bounds = zoomG.node().getBBox();
+    if (!bounds.width || !bounds.height) return;
+    const pad = 40;
+    const scale = Math.min(
+      (width - pad * 2) / bounds.width,
+      (height - pad * 2) / bounds.height,
+      1.5
+    );
+    const tx = (width - bounds.width * scale) / 2 - bounds.x * scale;
+    const ty = (height - bounds.height * scale) / 2 - bounds.y * scale;
+    svg.transition().duration(600).call(
+      zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale)
+    );
+  }
+
+  // ── Node click ─────────────────────────────────────────────────────────
+  function onNodeClick(event, d, node, link) {
+    event.stopPropagation();
+    hideTip();
+
+    if (clickedNode === d.id) {
+      clickState = (clickState + 1) % 3;
+    } else {
+      clickedNode = d.id;
+      clickState = 1;
+    }
+
+    if (clickState === 0) {
+      clickedNode = null;
+      resetHighlight(node, link);
+      clearNodeDetail();
+    } else {
+      applyHighlight(d, clickState, node, link);
+      showNodeDetail(d);
+    }
+  }
+
+  function onSvgClick() {
+    clickedNode = null;
+    clickState = 0;
+    const node = nodeG.selectAll("g");
+    const link = linkG.selectAll("line");
+    resetHighlight(node, link);
+    clearNodeDetail();
+  }
+
+  // ── Highlight ──────────────────────────────────────────────────────────
+  function getVisible(id, state) {
+    const visible = new Set([id]);
+    if (state === 1) {
+      // outgoing = what this stack depends on
+      (outgoing.get(id) || []).forEach(t => visible.add(t));
+    } else {
+      // all connected
+      (outgoing.get(id) || []).forEach(t => visible.add(t));
+      (incoming.get(id) || []).forEach(s => visible.add(s));
+    }
+    return visible;
+  }
+
+  function applyHighlight(d, state, node, link) {
+    const visible = getVisible(d.id, state);
+
+    node
+      .classed("dim", n => !visible.has(n.id))
+      .classed("focused", n => n.id === d.id);
+
+    link
+      .classed("dim", l => !visible.has(l.source.id) || !visible.has(l.target.id))
+      .classed("hl", l => visible.has(l.source.id) && visible.has(l.target.id))
+      .attr("marker-end", l =>
+        (visible.has(l.source.id) && visible.has(l.target.id)) ? "url(#arrow-hl)" : "url(#arrow)"
+      );
+  }
+
+  function resetHighlight(node, link) {
+    node.classed("dim focused", false);
+    link.classed("dim hl", false).attr("marker-end", "url(#arrow)");
+  }
+
+  // ── Group buttons ──────────────────────────────────────────────────────
+  function renderGroupButtons(groups) {
+    const container = document.getElementById("group-list");
+    container.innerHTML = "";
+    groups.forEach(g => {
+      const btn = document.createElement("button");
+      btn.className = "group-btn active";
+      btn.textContent = g.split("/").pop(); // last segment
+      btn.title = g;
+      btn.style.background = COLOR(g);
+      btn.style.borderColor = COLOR(g);
+      btn.addEventListener("click", () => {
+        if (activeGroups.has(g)) {
+          activeGroups.delete(g);
+          btn.classList.remove("active");
+          btn.style.background = "";
+          btn.style.color = "";
+        } else {
+          activeGroups.add(g);
+          btn.classList.add("active");
+          btn.style.background = COLOR(g);
+          btn.style.color = "";
+        }
+        const node = nodeG.selectAll("g");
+        const link = linkG.selectAll("line");
+        applyGroupFilter(node, link);
+      });
+      container.appendChild(btn);
+    });
+  }
+
+  function applyGroupFilter(node, link) {
+    node.classed("dim", d => !activeGroups.has(d.group));
+    link.classed("dim", d => {
+      const srcGroup = d.source.group || "";
+      const tgtGroup = d.target.group || "";
+      return !activeGroups.has(srcGroup) || !activeGroups.has(tgtGroup);
+    });
+  }
+
+  // ── Search ─────────────────────────────────────────────────────────────
+  document.getElementById("search").addEventListener("input", e => {
+    const q = e.target.value.trim().toLowerCase();
+    const node = nodeG.selectAll("g");
+    const link = linkG.selectAll("line");
+    if (!q) {
+      applyGroupFilter(node, link);
+      return;
+    }
+    const matched = new Set(
+      (graphData?.nodes || []).filter(n => n.id.toLowerCase().includes(q)).map(n => n.id)
+    );
+    node.classed("dim", d => !matched.has(d.id));
+    link.classed("dim", d => !matched.has(d.source.id) && !matched.has(d.target.id));
+  });
+
+  // ── Stack filter (server-side reload) ─────────────────────────────────
+  let filterDebounce = null;
+  document.getElementById("stack-filter").addEventListener("input", e => {
+    clearTimeout(filterDebounce);
+    filterDebounce = setTimeout(() => {
+      loadGraph(e.target.value.trim() || null);
+    }, 500);
+  });
+
+  // ── Reset ──────────────────────────────────────────────────────────────
+  document.getElementById("reset-btn").addEventListener("click", () => {
+    document.getElementById("search").value = "";
+    document.getElementById("stack-filter").value = "";
+    loadGraph(null);
+  });
+
+  // ── Node detail panel ──────────────────────────────────────────────────
+  function showNodeDetail(d) {
+    const deps = outgoing.get(d.id) || [];
+    const usedBy = incoming.get(d.id) || [];
+    const li = ids => ids.length
+      ? ids.map(id => `<li>${id.split("/").slice(-2).join("/")}</li>`).join("")
+      : `<li style="color:var(--fg3)">none</li>`;
+
+    document.getElementById("node-detail").innerHTML = `
+      <h3>${d.label}</h3>
+      <div class="node-path">${d.id}</div>
+      <div class="deps-section">
+        <div class="label">Depends on (${deps.length})</div>
+        <ul>${li(deps)}</ul>
+      </div>
+      <br>
+      <div class="used-by-section">
+        <div class="label">Used by (${usedBy.length})</div>
+        <ul>${li(usedBy)}</ul>
+      </div>
+    `;
+  }
+
+  function clearNodeDetail() {
+    document.getElementById("node-detail").innerHTML = '<span style="color:var(--fg3)">Click a node</span>';
+  }
+
+  // ── Drag ───────────────────────────────────────────────────────────────
+  function dragBehavior(sim) {
+    return d3.drag()
+      .on("start", (e, d) => {
+        if (!e.active) sim.alphaTarget(0.3).restart();
+        d.fx = d.x; d.fy = d.y;
+      })
+      .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
+      .on("end", (e, d) => {
+        if (!e.active) sim.alphaTarget(0);
+        d.fx = null; d.fy = null;
+      });
+  }
+
+  // ── Resize ─────────────────────────────────────────────────────────────
+  window.addEventListener("resize", () => {
+    width = svgEl.clientWidth;
+    height = svgEl.clientHeight;
+    if (simulation) simulation.force("center", d3.forceCenter(width / 2, height / 2)).alpha(0.1).restart();
+  });
+
+  // ── Boot ───────────────────────────────────────────────────────────────
+  await loadGraph(null);
+})();
+</script>
+</body>
+</html>
