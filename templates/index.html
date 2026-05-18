@@ -65,6 +65,11 @@
   .link { fill: none; stroke: var(--bg4); stroke-opacity: 0.7; stroke-width: 1.5; }
   .link.hl { stroke: var(--blue); stroke-opacity: 1; stroke-width: 2; }
   .link.dim { stroke-opacity: 0.06; }
+  .link.cycle { stroke: var(--red); stroke-opacity: 0.85; stroke-width: 2; }
+  .link.cycle.dim { stroke-opacity: 0.06; }
+
+  #cycles-section { font-size: 10px; }
+  #cycles-list { line-height: 1.7; color: var(--fg2); word-break: break-all; }
 
   .node circle { cursor: pointer; stroke-width: 2; transition: opacity 0.15s; }
   .node text { font-size: 10px; fill: var(--fg2); pointer-events: none; user-select: none; }
@@ -106,6 +111,11 @@
     <div id="node-detail"><span style="color:var(--fg3)">Click a node</span></div>
   </div>
 
+  <div id="cycles-section" style="display:none">
+    <div class="label" style="color:var(--red)">⚠ Cycles</div>
+    <div id="cycles-list"></div>
+  </div>
+
   <div id="stats"></div>
   <div id="click-hint">Click: deps → all neighbors → reset</div>
 </div>
@@ -131,6 +141,7 @@
   let clickedNode = null;
   let clickState = 0;   // 0=reset 1=outgoing 2=all-connected
   let activeGroups = new Set();
+  let cycleEdgeKeys = new Set();  // "source|target" for edges in a cycle
 
   // ── Adjacency (built from raw string IDs) ──────────────────────────────
   let outgoing = new Map();  // id → [target ids]
@@ -156,9 +167,10 @@
         .attr("d", "M0,-4L8,0L0,4Z")
         .attr("fill", color);
   }
-  addMarker("arrow",    "#414868");
-  addMarker("arrow-hl", "#7aa2f7");
-  addMarker("arrow-dim","#414868");
+  addMarker("arrow",     "#414868");
+  addMarker("arrow-hl",  "#7aa2f7");
+  addMarker("arrow-dim", "#414868");
+  addMarker("arrow-red", "#f7768e");
 
   // Zoom container
   const zoomG = svg.append("g");
@@ -195,7 +207,7 @@
     const url = filterStr ? `/api/graph?filter=${encodeURIComponent(filterStr)}` : "/api/graph";
     graphData = await fetch(url).then(r => r.json());
 
-    // Build adjacency before simulation mutates links
+    // Build adjacency before simulation mutates links (source/target are still string IDs here)
     outgoing = new Map(graphData.nodes.map(n => [n.id, []]));
     incoming = new Map(graphData.nodes.map(n => [n.id, []]));
     graphData.links.forEach(l => {
@@ -203,10 +215,42 @@
       incoming.get(l.target)?.push(l.source);
     });
 
+    // Build cycle edge set: edge s→t is a cycle edge if both are in the same SCC
+    const cycleNodeSets = (graphData.cycles || []).map(c => new Set(c));
+    cycleEdgeKeys = new Set();
+    graphData.links.forEach(l => {
+      for (const scc of cycleNodeSets) {
+        if (scc.has(l.source) && scc.has(l.target)) {
+          cycleEdgeKeys.add(`${l.source}|${l.target}`);
+          break;
+        }
+      }
+    });
+
+    // Render cycles sidebar section
+    const cyclesSection = document.getElementById("cycles-section");
+    const cyclesList = document.getElementById("cycles-list");
+    const cycles = graphData.cycles || [];
+    if (cycles.length > 0) {
+      cyclesSection.style.display = "";
+      cyclesList.innerHTML = cycles.map((cycle, i) => {
+        const labels = cycle.map(id => {
+          const n = graphData.nodes.find(n => n.id === id);
+          return n ? n.label : id.split("/").slice(-2).join("/");
+        });
+        return `<div style="margin-bottom:4px">${i + 1}. ${labels.join(" → ")}</div>`;
+      }).join("");
+    } else {
+      cyclesSection.style.display = "none";
+    }
+
     activeGroups = new Set(graphData.groups);
     renderGroupButtons(graphData.groups);
+
+    const cc = graphData.stats.cycle_count || 0;
     document.getElementById("stats").textContent =
-      `${graphData.stats.node_count} stacks · ${graphData.stats.edge_count} edges`;
+      `${graphData.stats.node_count} stacks · ${graphData.stats.edge_count} edges` +
+      (cc > 0 ? ` · ${cc} cycle${cc !== 1 ? "s" : ""}` : "");
 
     renderGraph();
   }
@@ -233,12 +277,13 @@
       .force("center", d3.forceCenter(width / 2, height / 2))
       .force("collide", d3.forceCollide().radius(d => nodeRadius(d) + 20));
 
-    // Links
+    // Links (D3 forceLink has already mutated source/target to node objects by this point)
+    const isCycle = l => cycleEdgeKeys.has(`${l.source.id}|${l.target.id}`);
     const link = linkG.selectAll("line")
       .data(links)
       .join("line")
-        .attr("class", "link")
-        .attr("marker-end", "url(#arrow)");
+        .attr("class", l => "link" + (isCycle(l) ? " cycle" : ""))
+        .attr("marker-end", l => isCycle(l) ? "url(#arrow-red)" : "url(#arrow)");
 
     // Nodes
     const node = nodeG.selectAll("g")
@@ -362,14 +407,18 @@
     link
       .classed("dim", l => !visible.has(l.source.id) || !visible.has(l.target.id))
       .classed("hl", l => visible.has(l.source.id) && visible.has(l.target.id))
-      .attr("marker-end", l =>
-        (visible.has(l.source.id) && visible.has(l.target.id)) ? "url(#arrow-hl)" : "url(#arrow)"
-      );
+      .attr("marker-end", l => {
+        const sid = l.source.id, tid = l.target.id;
+        if (visible.has(sid) && visible.has(tid)) return "url(#arrow-hl)";
+        if (cycleEdgeKeys.has(`${sid}|${tid}`)) return "url(#arrow-red)";
+        return "url(#arrow)";
+      });
   }
 
   function resetHighlight(node, link) {
     node.classed("dim focused", false);
-    link.classed("dim hl", false).attr("marker-end", "url(#arrow)");
+    link.classed("dim hl", false)
+      .attr("marker-end", l => cycleEdgeKeys.has(`${l.source.id}|${l.target.id}`) ? "url(#arrow-red)" : "url(#arrow)");
   }
 
   // ── Group buttons ──────────────────────────────────────────────────────

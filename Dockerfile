@@ -20,4 +20,7 @@ EXPOSE 5000
 
 VOLUME ["/data"]
 
+HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')" || exit 1
+
 CMD ["python", "app.py"]
