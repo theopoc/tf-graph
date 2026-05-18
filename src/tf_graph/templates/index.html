@@ -82,6 +82,17 @@
     pointer-events: none; z-index: 100; opacity: 0; transition: opacity 0.1s;
     max-width: 280px; word-break: break-all;
   }
+
+  #zoom-controls {
+    position: absolute; top: 12px; right: 12px;
+    display: flex; gap: 5px; z-index: 10;
+  }
+  #zoom-controls button {
+    background: var(--bg2); border: 1px solid var(--bg4); color: var(--fg2);
+    padding: 5px 9px; border-radius: 5px; font-size: 11px; cursor: pointer;
+    font-family: inherit; transition: background 0.12s;
+  }
+  #zoom-controls button:hover { background: var(--bg4); }
 </style>
 </head>
 <body>
@@ -100,7 +111,10 @@
   </div>
 
   <div>
-    <div class="label">Groups</div>
+    <div class="label" style="display:flex;justify-content:space-between;align-items:center">
+      Groups
+      <button id="toggle-all-groups" style="font-size:9px;padding:1px 6px;background:var(--bg3);border:1px solid var(--bg4);color:var(--fg2);border-radius:3px;cursor:pointer;font-family:inherit">all</button>
+    </div>
     <div id="group-list"></div>
   </div>
 
@@ -121,6 +135,11 @@
 </div>
 
 <div id="graph-wrap">
+  <div id="zoom-controls">
+    <button id="zoom-in">+</button>
+    <button id="zoom-out">−</button>
+    <button id="zoom-reset">Reset zoom</button>
+  </div>
   <svg id="graph"></svg>
 </div>
 
@@ -352,6 +371,15 @@
     );
   }
 
+  // ── Zoom controls ──────────────────────────────────────────────────────
+  document.getElementById("zoom-in").addEventListener("click", () => {
+    svg.transition().duration(250).call(zoom.scaleBy, 1.4);
+  });
+  document.getElementById("zoom-out").addEventListener("click", () => {
+    svg.transition().duration(250).call(zoom.scaleBy, 1 / 1.4);
+  });
+  document.getElementById("zoom-reset").addEventListener("click", () => fitGraph());
+
   // ── Node click ─────────────────────────────────────────────────────────
   function onNodeClick(event, d, node, link) {
     event.stopPropagation();
@@ -428,8 +456,9 @@
     groups.forEach(g => {
       const btn = document.createElement("button");
       btn.className = "group-btn active";
-      btn.textContent = g.split("/").pop(); // last segment
+      btn.textContent = g.split("/").pop();
       btn.title = g;
+      btn.dataset.group = g;
       btn.style.background = COLOR(g);
       btn.style.borderColor = COLOR(g);
       btn.addEventListener("click", () => {
@@ -447,10 +476,41 @@
         const node = nodeG.selectAll("g");
         const link = linkG.selectAll("line");
         applyGroupFilter(node, link);
+        syncToggleAllLabel(groups);
       });
       container.appendChild(btn);
     });
+    syncToggleAllLabel(groups);
   }
+
+  function syncToggleAllLabel(groups) {
+    const btn = document.getElementById("toggle-all-groups");
+    btn.textContent = activeGroups.size === groups.length ? "none" : "all";
+  }
+
+  document.getElementById("toggle-all-groups").addEventListener("click", () => {
+    const groups = graphData?.groups || [];
+    const allActive = activeGroups.size === groups.length;
+    if (allActive) {
+      activeGroups.clear();
+    } else {
+      groups.forEach(g => activeGroups.add(g));
+    }
+    document.querySelectorAll(".group-btn").forEach(btn => {
+      const g = btn.dataset.group;
+      if (activeGroups.has(g)) {
+        btn.classList.add("active");
+        btn.style.background = COLOR(g);
+      } else {
+        btn.classList.remove("active");
+        btn.style.background = "";
+      }
+    });
+    const node = nodeG.selectAll("g");
+    const link = linkG.selectAll("line");
+    applyGroupFilter(node, link);
+    syncToggleAllLabel(groups);
+  });
 
   function applyGroupFilter(node, link) {
     node.classed("dim", d => !activeGroups.has(d.group));

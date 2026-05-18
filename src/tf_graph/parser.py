@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import resource
 import sys
 import time
 from collections import defaultdict
@@ -13,7 +14,7 @@ import hcl2
 
 log = logging.getLogger(__name__)
 
-_RE_VAR = re.compile(r"\$\{var\.\w+\}")
+_RE_VAR = re.compile(r"\$\{var\.(\w+)\}")
 
 
 def get_tf_root() -> Path:
@@ -64,8 +65,42 @@ def extract_backend_key(hcl_dict: dict) -> str | None:
     return None
 
 
+def extract_variable_defaults(hcl_dict: dict) -> dict[str, str]:
+    """Return default values from variable blocks."""
+    defaults: dict[str, str] = {}
+    for var_block in hcl_dict.get("variable", []):
+        for var_name, cfg in var_block.items():
+            if var_name == "__is_block__" or not isinstance(cfg, dict):
+                continue
+            if "default" in cfg and cfg["default"] is not None:
+                defaults[_unq(var_name)] = _unq(str(cfg["default"]))
+    return defaults
+
+
+def extract_tfvars_values(hcl_dict: dict) -> dict[str, str]:
+    """Return key-value pairs from a parsed .tfvars file."""
+    return {
+        _unq(k): _unq(str(v))
+        for k, v in hcl_dict.items()
+        if k != "__is_block__" and v is not None
+    }
+
+
+def resolve_vars(key: str, var_map: dict[str, str]) -> str | None:
+    """Replace ${var.xxx} with values from var_map. Returns None if any var unresolved."""
+    def _sub(m: re.Match) -> str:
+        name = m.group(1)
+        if name not in var_map:
+            raise KeyError(name)
+        return var_map[name]
+    try:
+        return _RE_VAR.sub(_sub, key)
+    except KeyError:
+        return None
+
+
 def extract_remote_state_refs(hcl_dict: dict) -> list[str]:
-    """Return config keys from all terraform_remote_state data sources (skips var interpolations)."""
+    """Return raw config keys from all terraform_remote_state data sources (vars not yet resolved)."""
     keys: list[str] = []
     for data_block in hcl_dict.get("data", []):
         for type_raw, instances in data_block.items():
@@ -80,16 +115,19 @@ def extract_remote_state_refs(hcl_dict: dict) -> list[str]:
                 raw = config.get("key") or config.get("prefix")
                 if raw is None:
                     continue
-                key = _unq(raw)
-                if _RE_VAR.search(key):
-                    log.warning("unresolvable var in remote_state key, skipping: %s", key)
-                    continue
-                keys.append(key)
+                keys.append(_unq(raw))
     return keys
 
 
 def find_tf_files(root: Path) -> list[Path]:
     return [f for f in root.rglob("*.tf") if ".terraform" not in f.parts]
+
+
+def find_tfvars_files(root: Path) -> list[Path]:
+    return [
+        f for f in root.rglob("*.tfvars")
+        if ".terraform" not in f.parts
+    ]
 
 
 def find_cycles(edges: list[tuple[str, str]]) -> list[list[str]]:
@@ -141,20 +179,30 @@ def find_cycles(edges: list[tuple[str, str]]) -> list[list[str]]:
     return sccs
 
 
+def _rss_mb() -> float:
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    # Linux: KB, macOS: bytes
+    return rss / 1024 if sys.platform == "linux" else rss / 1024 / 1024
+
+
 def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> dict:
     root = Path(tf_root) if tf_root else get_tf_root()
     t0 = time.monotonic()
-    tf_files = find_tf_files(root)
-    log.info("scanning root=%s files=%d", root, len(tf_files))
+    log.info("build_graph start root=%s filter=%s rss=%.1fMB", root, filter_str, _rss_mb())
 
-    # Parse each file once; collect backend keys and remote-state refs together
+    tf_files = find_tf_files(root)
+    log.info("found files=%d rss=%.1fMB", len(tf_files), _rss_mb())
+
     parsed: dict[Path, dict] = {}
     key_to_stack: dict[str, str] = {}
     basename_to_stacks: dict[str, list[str]] = defaultdict(list)
 
-    for tf_file in tf_files:
+    _log_every = max(1, len(tf_files) // 10)
+    parse_errors = 0
+    for i, tf_file in enumerate(tf_files, 1):
         hcl = parse_tf_file(tf_file)
         if hcl is None:
+            parse_errors += 1
             continue
         parsed[tf_file] = hcl
         raw_key = extract_backend_key(hcl)
@@ -165,11 +213,34 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
         key_to_stack[norm] = stack_dir
         key_to_stack[raw_key] = stack_dir
         basename_to_stacks[basename_key(norm)].append(stack_dir)
+        if i % _log_every == 0:
+            log.info("parsing progress=%d/%d stacks_indexed=%d rss=%.1fMB",
+                     i, len(tf_files), len(key_to_stack) // 2, _rss_mb())
 
+    log.info("parse done parsed=%d errors=%d stacks_indexed=%d rss=%.1fMB",
+             len(parsed), parse_errors, len(key_to_stack) // 2, _rss_mb())
+
+    # Build per-stack variable maps: defaults from variables.tf + overrides from .tfvars
+    dir_var_map: dict[Path, dict[str, str]] = defaultdict(dict)
+    for tf_file, hcl in parsed.items():
+        defaults = extract_variable_defaults(hcl)
+        if defaults:
+            dir_var_map[tf_file.parent].update(defaults)
+    for tfvars_file in find_tfvars_files(root):
+        hcl = parse_tf_file(tfvars_file)
+        if hcl:
+            dir_var_map[tfvars_file.parent].update(extract_tfvars_values(hcl))
+
+    unresolved_keys: set[str] = set()
     edges: set[tuple[str, str]] = set()
     for tf_file, hcl in parsed.items():
         source = str(tf_file.parent.relative_to(root))
-        for ref_key in extract_remote_state_refs(hcl):
+        var_map = dir_var_map.get(tf_file.parent, {})
+        for raw_key in extract_remote_state_refs(hcl):
+            ref_key = resolve_vars(raw_key, var_map) if _RE_VAR.search(raw_key) else raw_key
+            if ref_key is None:
+                unresolved_keys.add(raw_key)
+                continue
             resolved = None
             norm = normalize_key(ref_key)
             if norm in key_to_stack:
@@ -184,9 +255,13 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
             if resolved and resolved != source:
                 edges.add((source, resolved))
 
+    for key in sorted(unresolved_keys):
+        log.warning("unresolvable var in remote_state key, skipping: %s", key)
+
     edges_list = sorted(edges)
     all_stacks = {s for s, t in edges_list} | {t for s, t in edges_list}
-    log.info("stacks=%d edges=%d scan_duration=%.3fs", len(all_stacks), len(edges_list), time.monotonic() - t0)
+    log.info("stacks=%d edges=%d scan_duration=%.3fs rss=%.1fMB",
+             len(all_stacks), len(edges_list), time.monotonic() - t0, _rss_mb())
 
     if filter_str:
         matching = {s for s in all_stacks if filter_str in s}

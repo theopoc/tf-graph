@@ -45,3 +45,6 @@ htmlcov/
 
 
 .claude/
+
+# graph cache
+cache/

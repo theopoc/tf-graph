@@ -7,6 +7,7 @@ services:
       - "8080:5000"
     volumes:
       - ${TF_ROOT_HOST}:/data
+      - ./cache:/cache
     environment:
       TF_ROOT: /data
     develop:
