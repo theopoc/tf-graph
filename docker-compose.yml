@@ -1,9 +1,0 @@
-services:
-  tf-viz:
-    build: .
-    ports:
-      - "5000:5000"
-    volumes:
-      - /Users/theo.poccard/Documents/kolecto/platform-infra/terraform:/data
-    environment:
-      TF_ROOT: /data

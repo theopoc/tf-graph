@@ -1,0 +1,24 @@
+services:
+  tf-viz:
+    build:
+      context: .
+      target: dev
+    ports:
+      - "8080:5000"
+    volumes:
+      - ${TF_ROOT_HOST}:/data
+    environment:
+      TF_ROOT: /data
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./app.py
+          target: /app/app.py
+        - action: sync+restart
+          path: ./parser.py
+          target: /app/parser.py
+        - action: sync+restart
+          path: ./templates
+          target: /app/templates
+        - action: rebuild
+          path: ./requirements.txt
