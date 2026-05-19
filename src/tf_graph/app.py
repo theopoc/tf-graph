@@ -29,6 +29,19 @@ CACHE_DIR = Path(os.environ.get("CACHE_DIR", "/cache"))
 _key_locks: dict[tuple, threading.Lock] = {}
 _key_locks_mu = threading.Lock()
 
+_status_mu = threading.Lock()
+_status: dict = {"state": "idle", "started_at": None, "finished_at": None, "duration_s": None, "error": None}
+
+
+def _set_status(**kwargs) -> None:
+    with _status_mu:
+        _status.update(kwargs)
+
+
+def _get_status() -> dict:
+    with _status_mu:
+        return dict(_status)
+
 
 def _lock_for(key: tuple) -> threading.Lock:
     with _key_locks_mu:
@@ -59,12 +72,23 @@ def get_graph(filter_str: str | None, tf_root: str | None) -> dict:
                 log.warning("cache read error file=%s err=%s", cache_file, e)
 
         log.info("cache miss filter=%s, building graph", filter_str)
-        result = build_graph(filter_str, tf_root)
+        t0 = time.monotonic()
+        _set_status(state="building", started_at=time.time(), finished_at=None, duration_s=None, error=None)
+        try:
+            result = build_graph(filter_str, tf_root)
+        except Exception as e:
+            _set_status(state="error", finished_at=time.time(), duration_s=time.monotonic() - t0, error=str(e))
+            raise
         tmp = cache_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(result))
         tmp.rename(cache_file)
         log.info("cache written file=%s", cache_file.name)
+        _set_status(state="ready", finished_at=time.time(), duration_s=time.monotonic() - t0, error=None)
         return result
+
+
+def _cache_has(filter_str: str | None, tf_root: str | None) -> bool:
+    return _cache_path(filter_str, tf_root).exists()
 
 
 @app.route("/")
@@ -75,6 +99,15 @@ def index():
 @app.route("/health")
 def health():
     return jsonify({"status": "ok"})
+
+
+@app.route("/api/status")
+def status():
+    filter_str = request.args.get("filter") or None
+    tf_root = request.args.get("dir") or _tf_root
+    s = _get_status()
+    s["cached"] = _cache_has(filter_str, tf_root)
+    return jsonify(s)
 
 
 @app.route("/api/graph")
@@ -101,6 +134,7 @@ def invalidate_cache():
     for f in deleted:
         f.unlink(missing_ok=True)
     log.info("cache invalidated files=%d", len(deleted))
+    _set_status(state="idle", started_at=None, finished_at=None, duration_s=None, error=None)
     return jsonify({"invalidated": len(deleted)})
 
 
@@ -121,15 +155,37 @@ def main() -> None:
     global _tf_root
     _tf_root = args.tf_root
     tf_root_eff = _tf_root or os.environ.get("TF_ROOT", "./terraform")
-    try:
-        from pathlib import Path
-        tf_count = sum(1 for _ in Path(tf_root_eff).rglob("*.tf") if ".terraform" not in str(_))
-    except Exception:
-        tf_count = -1
-    log.info("starting tf-graph port=%d tf_root=%s tf_files=%s pid=%d",
-             args.port, tf_root_eff, tf_count, os.getpid())
-    threading.Thread(target=_prewarm, daemon=True).start()
-    app.run(host="0.0.0.0", port=args.port, debug=False)
+
+    debug_mode = os.environ.get("FLASK_DEBUG", "").lower() in ("1", "true", "yes")
+    # Werkzeug reloader runs main() twice: once in the watcher parent, once in the
+    # serving child. Skip expensive work (file enumeration, prewarm) in the parent.
+    is_reloader_child = os.environ.get("WERKZEUG_RUN_MAIN") == "true"
+    should_warm = (not debug_mode) or is_reloader_child
+
+    if should_warm:
+        try:
+            tf_count = sum(1 for f in Path(tf_root_eff).rglob("*.tf") if ".terraform" not in f.parts)
+        except Exception:
+            tf_count = -1
+        log.info("starting terraform graph port=%d tf_root=%s tf_files=%s pid=%d debug=%s",
+                 args.port, tf_root_eff, tf_count, os.getpid(), debug_mode)
+        threading.Thread(target=_prewarm, daemon=True).start()
+    else:
+        log.info("reloader watcher pid=%d (child will serve)", os.getpid())
+
+    extra_files = []
+    if debug_mode:
+        tpl_dir = Path(__file__).parent / "templates"
+        if tpl_dir.is_dir():
+            extra_files = [str(p) for p in tpl_dir.rglob("*.html")]
+
+    app.run(
+        host="0.0.0.0",
+        port=args.port,
+        debug=debug_mode,
+        use_reloader=debug_mode,
+        extra_files=extra_files or None,
+    )
 
 
 if __name__ == "__main__":

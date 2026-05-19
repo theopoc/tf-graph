@@ -7,6 +7,7 @@ import resource
 import sys
 import time
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import hcl2
 log = logging.getLogger(__name__)
 
 _RE_VAR = re.compile(r"\$\{var\.(\w+)\}")
+_MAX_WORKERS = max(1, (os.cpu_count() or 2))
 
 
 def get_tf_root() -> Path:
@@ -43,6 +45,30 @@ def parse_tf_file(path: Path) -> dict | None:
     except Exception as e:
         log.warning("hcl2 parse error file=%s err=%s", path, e)
         return None
+
+
+def _parse_one(path_str: str) -> tuple[str, dict | None]:
+    """Module-level helper for ProcessPoolExecutor (must be picklable)."""
+    try:
+        with open(path_str, encoding="utf-8", errors="ignore") as f:
+            return path_str, hcl2.load(f)
+    except Exception:
+        return path_str, None
+
+
+def parse_files_parallel(paths: list[Path]) -> dict[Path, dict]:
+    """Parse .tf/.tfvars files in parallel; returns dict of successful parses."""
+    if not paths:
+        return {}
+    if len(paths) < 16 or _MAX_WORKERS == 1:
+        return {p: hcl for p in paths if (hcl := parse_tf_file(p)) is not None}
+
+    parsed: dict[Path, dict] = {}
+    with ProcessPoolExecutor(max_workers=_MAX_WORKERS) as ex:
+        for path_str, hcl in ex.map(_parse_one, [str(p) for p in paths], chunksize=32):
+            if hcl is not None:
+                parsed[Path(path_str)] = hcl
+    return parsed
 
 
 def extract_backend_key(hcl_dict: dict) -> str | None:
@@ -119,15 +145,37 @@ def extract_remote_state_refs(hcl_dict: dict) -> list[str]:
     return keys
 
 
+def _walk_tf_dirs(root: Path) -> tuple[list[Path], list[Path]]:
+    """Single os.scandir walk, pruning .terraform dirs early (avoids scanning provider plugins)."""
+    tf: list[Path] = []
+    tfvars: list[Path] = []
+    stack: list[str] = [str(root)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if name == ".terraform" or name.startswith("."):
+                            continue
+                        stack.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        if name.endswith(".tf"):
+                            tf.append(Path(entry.path))
+                        elif name.endswith(".tfvars"):
+                            tfvars.append(Path(entry.path))
+        except (PermissionError, FileNotFoundError):
+            continue
+    return tf, tfvars
+
+
 def find_tf_files(root: Path) -> list[Path]:
-    return [f for f in root.rglob("*.tf") if ".terraform" not in f.parts]
+    return _walk_tf_dirs(root)[0]
 
 
 def find_tfvars_files(root: Path) -> list[Path]:
-    return [
-        f for f in root.rglob("*.tfvars")
-        if ".terraform" not in f.parts
-    ]
+    return _walk_tf_dirs(root)[1]
 
 
 def find_cycles(edges: list[tuple[str, str]]) -> list[list[str]]:
@@ -190,21 +238,20 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
     t0 = time.monotonic()
     log.info("build_graph start root=%s filter=%s rss=%.1fMB", root, filter_str, _rss_mb())
 
-    tf_files = find_tf_files(root)
-    log.info("found files=%d rss=%.1fMB", len(tf_files), _rss_mb())
+    t_scan = time.monotonic()
+    tf_files, tfvars_files = _walk_tf_dirs(root)
+    log.info("scan done tf=%d tfvars=%d duration=%.3fs rss=%.1fMB",
+             len(tf_files), len(tfvars_files), time.monotonic() - t_scan, _rss_mb())
 
-    parsed: dict[Path, dict] = {}
+    t_parse = time.monotonic()
+    parsed = parse_files_parallel(tf_files)
+    parse_errors = len(tf_files) - len(parsed)
+    log.info("tf parse done parsed=%d errors=%d duration=%.3fs workers=%d rss=%.1fMB",
+             len(parsed), parse_errors, time.monotonic() - t_parse, _MAX_WORKERS, _rss_mb())
+
     key_to_stack: dict[str, str] = {}
     basename_to_stacks: dict[str, list[str]] = defaultdict(list)
-
-    _log_every = max(1, len(tf_files) // 10)
-    parse_errors = 0
-    for i, tf_file in enumerate(tf_files, 1):
-        hcl = parse_tf_file(tf_file)
-        if hcl is None:
-            parse_errors += 1
-            continue
-        parsed[tf_file] = hcl
+    for tf_file, hcl in parsed.items():
         raw_key = extract_backend_key(hcl)
         if not raw_key:
             continue
@@ -213,12 +260,7 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
         key_to_stack[norm] = stack_dir
         key_to_stack[raw_key] = stack_dir
         basename_to_stacks[basename_key(norm)].append(stack_dir)
-        if i % _log_every == 0:
-            log.info("parsing progress=%d/%d stacks_indexed=%d rss=%.1fMB",
-                     i, len(tf_files), len(key_to_stack) // 2, _rss_mb())
-
-    log.info("parse done parsed=%d errors=%d stacks_indexed=%d rss=%.1fMB",
-             len(parsed), parse_errors, len(key_to_stack) // 2, _rss_mb())
+    log.info("stacks indexed=%d rss=%.1fMB", len(key_to_stack) // 2, _rss_mb())
 
     # Build per-stack variable maps: defaults from variables.tf + overrides from .tfvars
     dir_var_map: dict[Path, dict[str, str]] = defaultdict(dict)
@@ -226,10 +268,9 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
         defaults = extract_variable_defaults(hcl)
         if defaults:
             dir_var_map[tf_file.parent].update(defaults)
-    for tfvars_file in find_tfvars_files(root):
-        hcl = parse_tf_file(tfvars_file)
-        if hcl:
-            dir_var_map[tfvars_file.parent].update(extract_tfvars_values(hcl))
+    tfvars_parsed = parse_files_parallel(tfvars_files)
+    for tfvars_file, hcl in tfvars_parsed.items():
+        dir_var_map[tfvars_file.parent].update(extract_tfvars_values(hcl))
 
     unresolved_keys: set[str] = set()
     edges: set[tuple[str, str]] = set()

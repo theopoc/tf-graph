@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>tf-deps</title>
+<title>Terraform Graph</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
@@ -93,12 +93,28 @@
     font-family: inherit; transition: background 0.12s;
   }
   #zoom-controls button:hover { background: var(--bg4); }
+
+  /* ── Loading overlay ── */
+  #loading {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: var(--bg); z-index: 20; transition: opacity 0.25s;
+  }
+  #loading.hidden { opacity: 0; pointer-events: none; }
+  #loading .spinner {
+    width: 36px; height: 36px; border: 3px solid var(--bg4);
+    border-top-color: var(--blue); border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loading-text { color: var(--fg2); font-size: 12px; letter-spacing: 0.04em; }
+  #loading-sub { color: var(--fg3); font-size: 10px; }
 </style>
 </head>
 <body>
 
 <div id="sidebar">
-  <h1>⬡ tf-deps</h1>
+  <h1>⬡ Terraform Graph</h1>
 
   <div>
     <div class="label">Stack filter (server-side)</div>
@@ -141,6 +157,11 @@
     <button id="zoom-reset">Reset zoom</button>
   </div>
   <svg id="graph"></svg>
+  <div id="loading">
+    <div class="spinner"></div>
+    <div id="loading-text">Parsing terraform files…</div>
+    <div id="loading-sub">starting</div>
+  </div>
 </div>
 
 <div id="tooltip"></div>
@@ -221,10 +242,57 @@
   // ── Radius ─────────────────────────────────────────────────────────────
   function nodeRadius(d) { return Math.max(7, Math.min(22, 7 + d.degree * 1.8)); }
 
+  // ── Loading overlay ────────────────────────────────────────────────────
+  const loadingEl = document.getElementById("loading");
+  const loadingSub = document.getElementById("loading-sub");
+  let pollHandle = null;
+  let loadStartedAt = 0;
+
+  function showLoading(initialMsg) {
+    loadingEl.classList.remove("hidden");
+    loadStartedAt = performance.now();
+    loadingSub.textContent = initialMsg || "starting";
+  }
+  function hideLoading() {
+    loadingEl.classList.add("hidden");
+    if (pollHandle) { clearTimeout(pollHandle); pollHandle = null; }
+  }
+  function fmtElapsed(ms) {
+    const s = ms / 1000;
+    return s < 60 ? `${s.toFixed(1)}s` : `${(s / 60).toFixed(1)}m`;
+  }
+  async function pollStatus(filterStr) {
+    try {
+      const url = filterStr ? `/api/status?filter=${encodeURIComponent(filterStr)}` : "/api/status";
+      const s = await fetch(url).then(r => r.json());
+      const elapsed = performance.now() - loadStartedAt;
+      let msg;
+      if (s.cached) msg = `cache hit · loading (${fmtElapsed(elapsed)})`;
+      else if (s.state === "building") msg = `building graph · ${fmtElapsed(elapsed)}`;
+      else if (s.state === "error") msg = `error: ${s.error || "unknown"}`;
+      else if (s.state === "ready") msg = `ready · loading (${fmtElapsed(elapsed)})`;
+      else msg = `waiting · ${fmtElapsed(elapsed)}`;
+      loadingSub.textContent = msg;
+    } catch {
+      loadingSub.textContent = `connecting · ${fmtElapsed(performance.now() - loadStartedAt)}`;
+    }
+    pollHandle = setTimeout(() => pollStatus(filterStr), 700);
+  }
+
   // ── Load & render ──────────────────────────────────────────────────────
   async function loadGraph(filterStr) {
+    showLoading("starting");
+    pollStatus(filterStr);
     const url = filterStr ? `/api/graph?filter=${encodeURIComponent(filterStr)}` : "/api/graph";
-    graphData = await fetch(url).then(r => r.json());
+    try {
+      graphData = await fetch(url).then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      });
+    } catch (e) {
+      loadingSub.textContent = `failed: ${e.message}`;
+      return;
+    }
 
     // Build adjacency before simulation mutates links (source/target are still string IDs here)
     outgoing = new Map(graphData.nodes.map(n => [n.id, []]));
@@ -272,6 +340,7 @@
       (cc > 0 ? ` · ${cc} cycle${cc !== 1 ? "s" : ""}` : "");
 
     renderGraph();
+    hideLoading();
   }
 
   function renderGraph() {

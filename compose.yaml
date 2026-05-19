@@ -1,21 +1,30 @@
 services:
-  tf-viz:
+  tf-graph:
     build:
       context: .
       target: dev
+    init: true
     ports:
       - "8080:5000"
     volumes:
-      - ${TF_ROOT_HOST}:/data
-      - ./cache:/cache
+      - ${TF_ROOT_HOST}:/data:ro
+      - tf-graph-cache:/cache
+      # Bind-mount source for live reload. Flask reloader (FLASK_DEBUG=1) restarts
+      # the server in-process on .py/.html changes. No compose watch sync/rebuild —
+      # avoids restart loops on Docker Desktop. For dependency changes, run
+      # `docker compose up --build`.
+      - ./src:/app/src:ro
     environment:
       TF_ROOT: /data
-    develop:
-      watch:
-        - action: sync+restart
-          path: ./src
-          target: /app/src
-        - action: rebuild
-          path: ./pyproject.toml
-        - action: rebuild
-          path: ./uv.lock
+      FLASK_DEBUG: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:5000/health', timeout=3).status == 200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+      retries: 3
+
+volumes:
+  tf-graph-cache:

@@ -3,3 +3,7 @@
 # Path to the Terraform directory on the host machine.
 # Mounted read-only at /data inside the container.
 export TF_ROOT_HOST=
+
+# Prevent local Python (e.g. `uv run`) from writing .pyc under src/ which
+# would otherwise trigger docker compose watch into a restart loop.
+export PYTHONDONTWRITEBYTECODE=1
