@@ -412,8 +412,6 @@
       node.attr("transform", d => `translate(${d.x},${d.y})`);
     });
 
-    // Auto-fit after settling
-    simulation.on("end", () => fitGraph());
   }
 
   function adjustEnd(src, tgt, offset) {
