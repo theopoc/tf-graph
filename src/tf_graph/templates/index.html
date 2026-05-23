@@ -2,208 +2,281 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Terraform Graph</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
-    --bg: #1a1b26; --bg2: #16161e; --bg3: #292e42; --bg4: #414868;
-    --fg: #c0caf5; --fg2: #9aa5ce; --fg3: #565f89;
-    --blue: #7aa2f7; --green: #9ece6a; --red: #f7768e;
-    --teal: #73daca; --orange: #ff9e64; --purple: #bb9af7;
-    --dim-opacity: 0.03;
+    --bg: #15171f; --panel: #1d202a; --panel2: #242836; --line: #3b4054;
+    --text: #d7dce8; --muted: #8d96ad; --faint: #5e667b;
+    --blue: #6ea8fe; --green: #91d66d; --red: #ff6f8a; --amber: #f5b760;
+    --cyan: #67d4d1; --dim-opacity: 0.05;
   }
-  body { background: var(--bg); color: var(--fg); font-family: 'JetBrains Mono', 'Fira Code', monospace; display: flex; height: 100vh; overflow: hidden; font-size: 12px; }
+  body {
+    height: 100vh; overflow: hidden; display: flex; background: var(--bg); color: var(--text);
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 12px;
+  }
+  button, input { font: inherit; }
+  button { cursor: pointer; }
 
-  /* ── Sidebar ── */
   #sidebar {
-    width: 260px; min-width: 260px; background: var(--bg2);
-    border-right: 1px solid var(--bg4); display: flex; flex-direction: column;
-    padding: 14px 12px; gap: 14px; overflow-y: auto;
+    width: 340px; min-width: 340px; background: var(--panel); border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; overflow: hidden;
   }
-  #sidebar h1 { color: var(--blue); font-size: 14px; letter-spacing: 0.05em; }
-  .label { font-size: 9px; color: var(--fg3); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 5px; }
+  #sidebar-header { padding: 14px 14px 10px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 15px; color: var(--blue); font-weight: 700; letter-spacing: 0; }
+  #status-line { margin-top: 5px; color: var(--muted); font-size: 11px; min-height: 16px; }
+  #sidebar-scroll { padding: 12px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  .section { display: flex; flex-direction: column; gap: 8px; }
+  .section-title {
+    color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .metric { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 7px 6px; min-width: 0; }
+  .metric strong { display: block; font-size: 14px; line-height: 1.1; color: var(--text); }
+  .metric span { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   input[type=text] {
-    background: var(--bg3); border: 1px solid var(--bg4); color: var(--fg);
-    padding: 6px 10px; border-radius: 5px; width: 100%; font-size: 11px; font-family: inherit;
+    width: 100%; background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 7px 9px; font-size: 12px;
   }
-  input[type=text]::placeholder { color: var(--fg3); }
+  input[type=text]::placeholder { color: var(--faint); }
   input[type=text]:focus { outline: none; border-color: var(--blue); }
+  .btn {
+    background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 6px 8px; min-height: 30px; transition: background 0.12s, border-color 0.12s;
+  }
+  .btn:hover { background: #2c3142; }
+  .btn.active { border-color: var(--blue); color: var(--blue); }
+  .btn.warn { border-color: rgba(255, 111, 138, 0.45); color: var(--red); }
+  .hint { color: var(--faint); font-size: 10px; line-height: 1.4; }
 
   #group-list { display: flex; flex-wrap: wrap; gap: 5px; }
   .group-btn {
-    background: var(--bg3); border: 1px solid var(--bg4); color: var(--fg2);
-    padding: 3px 7px; border-radius: 4px; font-size: 9px; cursor: pointer;
-    transition: all 0.12s; font-family: inherit;
+    border: 1px solid var(--line); background: var(--panel2); color: var(--text);
+    border-radius: 5px; padding: 4px 7px; font-size: 10px; max-width: 150px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .group-btn.active { color: var(--bg); }
-  .group-btn:not(.active) { opacity: 0.4; }
+  .group-btn:not(.active) { opacity: 0.45; background: transparent !important; }
+
+  #stack-list {
+    max-height: 230px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; background: #171923;
+  }
+  .stack-row {
+    width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 8px; text-align: left;
+    background: transparent; color: var(--text); border: 0; border-bottom: 1px solid rgba(59,64,84,0.55);
+    padding: 7px 8px;
+  }
+  .stack-row:last-child { border-bottom: 0; }
+  .stack-row:hover, .stack-row.active { background: rgba(110,168,254,0.12); }
+  .stack-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stack-row .meta { color: var(--muted); font-size: 10px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .stack-row .counts { color: var(--faint); font-size: 10px; white-space: nowrap; align-self: center; }
 
   #node-detail {
-    background: var(--bg3); border-radius: 6px; padding: 10px;
-    font-size: 10px; line-height: 1.7; flex: 1; overflow-y: auto;
+    background: #171923; border: 1px solid var(--line); border-radius: 6px; padding: 9px;
+    min-height: 108px; color: var(--muted);
   }
-  #node-detail h3 { color: var(--blue); font-size: 11px; word-break: break-all; margin-bottom: 4px; }
-  #node-detail .node-path { color: var(--fg3); font-size: 9px; margin-bottom: 10px; word-break: break-all; }
-  #node-detail ul { list-style: none; padding-left: 8px; }
-  #node-detail ul li::before { content: "→ "; }
-  .deps-section .label { color: var(--green); }
-  .used-by-section .label { color: var(--red); }
-
-  button.reset {
-    background: var(--bg3); border: 1px solid var(--bg4); color: var(--blue);
-    padding: 6px; border-radius: 5px; cursor: pointer; font-family: inherit;
-    font-size: 11px; width: 100%; transition: background 0.12s;
+  #node-detail h3 { color: var(--text); font-size: 12px; margin-bottom: 3px; word-break: break-all; }
+  .node-path { color: var(--faint); font-size: 10px; word-break: break-all; margin-bottom: 8px; }
+  .neighbor-title { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; margin: 8px 0 4px; }
+  .neighbor {
+    width: 100%; text-align: left; color: var(--text); background: transparent; border: 0; border-radius: 4px;
+    padding: 4px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  button.reset:hover { background: var(--bg4); }
+  .neighbor:hover { background: rgba(110,168,254,0.12); color: var(--blue); }
 
-  #stats { color: var(--fg3); font-size: 9px; }
-  #click-hint { color: var(--fg3); font-size: 9px; font-style: italic; }
+  #cycles-list { display: flex; flex-direction: column; gap: 6px; }
+  .cycle-row {
+    background: #171923; border: 1px solid rgba(255,111,138,0.35); border-radius: 6px;
+    padding: 7px; color: var(--muted);
+  }
+  .cycle-row.active { border-color: var(--red); background: rgba(255,111,138,0.1); }
+  .cycle-row .cycle-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+  .cycle-row .cycle-focus { color: var(--red); border-color: rgba(255,111,138,0.4); padding: 3px 6px; min-height: 0; font-size: 10px; }
+  .cycle-node {
+    display: inline; background: transparent; border: 0; color: var(--text); padding: 0;
+    font-size: 10px; text-decoration: underline; text-decoration-color: var(--faint);
+  }
+  .cycle-node:hover { color: var(--red); }
 
-  /* ── Graph ── */
-  #graph-wrap { flex: 1; position: relative; }
+  #graph-wrap { flex: 1; position: relative; min-width: 0; }
   svg { width: 100%; height: 100%; display: block; }
-
-  .link { fill: none; stroke: var(--bg4); stroke-opacity: 0.7; stroke-width: 1.5; }
-  .link.hl { stroke: var(--blue); stroke-opacity: 1; stroke-width: 2; }
+  .link { fill: none; stroke: var(--line); stroke-opacity: 0.7; stroke-width: 1.5; }
+  .link.hl { stroke: var(--blue); stroke-opacity: 1; stroke-width: 2.2; }
+  .link.cycle { stroke: var(--red); stroke-opacity: 0.9; stroke-width: 2; }
+  .link.cycle-active { stroke: var(--red); stroke-opacity: 1; stroke-width: 3; }
   .link.dim { stroke-opacity: var(--dim-opacity); }
-  .link.cycle { stroke: var(--red); stroke-opacity: 0.85; stroke-width: 2; }
-  .link.cycle.dim { stroke-opacity: var(--dim-opacity); }
-
-  #cycles-section { font-size: 10px; }
-  #cycles-list { line-height: 1.7; color: var(--fg2); word-break: break-all; }
-
-  .node circle { cursor: pointer; stroke-width: 2; transition: opacity 0.15s; }
-  .node text { font-size: 10px; fill: var(--fg2); pointer-events: none; user-select: none; }
+  .node circle { cursor: pointer; stroke-width: 2; }
+  .node text { font-size: 10px; fill: var(--text); pointer-events: none; user-select: none; paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
   .node.dim circle, .node.dim text { opacity: var(--dim-opacity); }
-  .node.focused circle { stroke-width: 3; filter: brightness(1.3); }
+  .node.focused circle { stroke-width: 4; filter: brightness(1.25); }
+  .node.cycle-active circle { stroke: var(--red); stroke-width: 4; }
+  .labels-hidden .node text { display: none; }
 
+  #top-controls {
+    position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; z-index: 10;
+  }
+  #top-controls .btn { background: rgba(29,32,42,0.94); }
   #tooltip {
-    position: fixed; background: var(--bg2); border: 1px solid var(--bg4);
-    padding: 7px 10px; border-radius: 5px; font-size: 10px; color: var(--fg);
+    position: fixed; background: var(--panel); border: 1px solid var(--line);
+    padding: 7px 10px; border-radius: 5px; font-size: 11px; color: var(--text);
     pointer-events: none; z-index: 100; opacity: 0; transition: opacity 0.1s;
-    max-width: 280px; word-break: break-all;
+    max-width: 320px; word-break: break-all;
   }
-
-  #zoom-controls {
-    position: absolute; top: 12px; right: 12px;
-    display: flex; gap: 5px; z-index: 10;
+  #node-menu {
+    position: fixed; z-index: 120; width: 168px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 7px; padding: 6px;
+    box-shadow: 0 14px 38px rgba(0,0,0,0.35); display: none;
   }
-  #zoom-controls button {
-    background: var(--bg2); border: 1px solid var(--bg4); color: var(--fg2);
-    padding: 5px 9px; border-radius: 5px; font-size: 11px; cursor: pointer;
-    font-family: inherit; transition: background 0.12s;
+  #node-menu.open { display: block; }
+  #node-menu-title {
+    color: var(--muted); font-size: 10px; padding: 4px 6px 7px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  #zoom-controls button:hover { background: var(--bg4); }
-
-  /* ── Loading overlay ── */
-  #loading {
-    position: absolute; inset: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: 14px;
-    background: var(--bg); z-index: 20; transition: opacity 0.25s;
+  .node-menu-action {
+    width: 100%; text-align: left; background: transparent; color: var(--text);
+    border: 0; border-radius: 5px; padding: 7px 8px; font-size: 12px;
   }
-  #loading.hidden { opacity: 0; pointer-events: none; }
-  #loading .spinner {
-    width: 36px; height: 36px; border: 3px solid var(--bg4);
-    border-top-color: var(--blue); border-radius: 50%;
-    animation: spin 0.8s linear infinite;
+  .node-menu-action:hover { background: rgba(110,168,254,0.14); color: var(--blue); }
+  #overlay {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(21,23,31,0.96); z-index: 20; transition: opacity 0.2s;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .overlay-box { width: min(420px, calc(100% - 40px)); text-align: center; color: var(--muted); }
+  .spinner {
+    width: 34px; height: 34px; border: 3px solid var(--line); border-top-color: var(--blue);
+    border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 14px;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
-  #loading-text { color: var(--fg2); font-size: 12px; letter-spacing: 0.04em; }
-  #loading-sub { color: var(--fg3); font-size: 10px; }
+  #overlay-title { color: var(--text); font-size: 15px; margin-bottom: 5px; }
+  #overlay-sub { line-height: 1.5; }
+  #overlay-actions { margin-top: 14px; display: flex; justify-content: center; gap: 8px; }
 </style>
 </head>
 <body>
-
-<div id="sidebar">
-  <h1>⬡ Terraform Graph</h1>
-
-  <div>
-    <div class="label">Stack filter (server-side)</div>
-    <input type="text" id="stack-filter" placeholder="e.g. workload_api_prod" />
+<aside id="sidebar">
+  <div id="sidebar-header">
+    <h1>Terraform Graph</h1>
+    <div id="status-line">Loading graph...</div>
   </div>
+  <div id="sidebar-scroll">
+    <section class="section">
+      <div class="section-title">Overview</div>
+      <div class="grid-4">
+        <div class="metric"><strong id="metric-nodes">0</strong><span>stacks</span></div>
+        <div class="metric"><strong id="metric-edges">0</strong><span>edges</span></div>
+        <div class="metric"><strong id="metric-groups">0</strong><span>groups</span></div>
+        <div class="metric"><strong id="metric-cycles">0</strong><span>cycles</span></div>
+      </div>
+      <div id="active-filter" class="hint">Filter: all stacks</div>
+    </section>
 
-  <div>
-    <div class="label">Local search</div>
-    <input type="text" id="search" placeholder="dim non-matching..." />
+    <section class="section">
+      <div class="section-title">Graph Controls</div>
+      <div class="row">
+        <button class="btn" id="fit-btn" title="Fit graph">Fit</button>
+        <button class="btn" id="pause-btn" title="Pause layout">Pause</button>
+        <button class="btn" id="labels-btn" title="Show or hide labels">Hide labels</button>
+        <button class="btn" id="clear-btn" title="Clear selection">Clear</button>
+      </div>
+      <div class="hint">Click a node to choose dependency focus.</div>
+    </section>
+
+    <section class="section">
+      <div class="section-title">Filters</div>
+      <input type="text" id="stack-filter" placeholder="Server filter, e.g. workload_api_prod">
+      <input type="text" id="search" placeholder="Local search loaded stacks">
+    </section>
+
+    <section class="section">
+      <div class="section-title">
+        <span>Stacks</span>
+        <span id="stack-count">0 shown</span>
+      </div>
+      <div id="stack-list"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-title">Selected Stack</div>
+      <div id="node-detail">Select a stack from graph or list.</div>
+    </section>
+
+    <section class="section">
+      <div class="section-title">
+        <span>Groups</span>
+        <button class="btn" id="toggle-all-groups" style="min-height:0;padding:3px 7px;font-size:10px">none</button>
+      </div>
+      <div id="group-list"></div>
+    </section>
+
+    <section class="section" id="cycles-section" style="display:none">
+      <div class="section-title" style="color:var(--red)">Cycles</div>
+      <div id="cycles-list"></div>
+    </section>
   </div>
+</aside>
 
-  <div>
-    <div class="label" style="display:flex;justify-content:space-between;align-items:center">
-      Groups
-      <button id="toggle-all-groups" style="font-size:9px;padding:1px 6px;background:var(--bg3);border:1px solid var(--bg4);color:var(--fg2);border-radius:3px;cursor:pointer;font-family:inherit">all</button>
-    </div>
-    <div id="group-list"></div>
-  </div>
-
-  <div>
-    <div class="label" style="display:flex;justify-content:space-between;align-items:center">
-      <span>Dim opacity</span>
-      <span id="dim-opacity-value" style="color:var(--fg3)">0.03</span>
-    </div>
-    <input type="range" id="dim-opacity" min="0" max="0.6" step="0.01" value="0.03" style="width:100%" />
-  </div>
-
-  <button class="reset" id="reset-btn">↺ Reset view</button>
-
-  <div>
-    <div class="label">Node detail</div>
-    <div id="node-detail"><span style="color:var(--fg3)">Click a node</span></div>
-  </div>
-
-  <div id="cycles-section" style="display:none">
-    <div class="label" style="color:var(--red)">⚠ Cycles</div>
-    <div id="cycles-list"></div>
-  </div>
-
-  <div id="stats"></div>
-  <div id="click-hint">Click: deps → all neighbors → reset</div>
-</div>
-
-<div id="graph-wrap">
-  <div id="zoom-controls">
-    <button id="zoom-in">+</button>
-    <button id="zoom-out">−</button>
-    <button id="zoom-reset">Reset zoom</button>
+<main id="graph-wrap">
+  <div id="top-controls">
+    <button class="btn" id="zoom-in">+</button>
+    <button class="btn" id="zoom-out">-</button>
+    <button class="btn" id="zoom-reset">Reset zoom</button>
   </div>
   <svg id="graph"></svg>
-  <div id="loading">
-    <div class="spinner"></div>
-    <div id="loading-text">Parsing terraform files…</div>
-    <div id="loading-sub">starting</div>
+  <div id="overlay">
+    <div class="overlay-box">
+      <div class="spinner" id="overlay-spinner"></div>
+      <div id="overlay-title">Loading graph</div>
+      <div id="overlay-sub">Starting...</div>
+      <div id="overlay-actions"></div>
+    </div>
   </div>
-</div>
-
+</main>
 <div id="tooltip"></div>
+<div id="node-menu" role="menu" aria-label="Node actions">
+  <div id="node-menu-title"></div>
+  <button class="node-menu-action" data-menu-mode="outgoing" role="menuitem">Depends on</button>
+  <button class="node-menu-action" data-menu-mode="incoming" role="menuitem">Used by</button>
+  <button class="node-menu-action" data-menu-mode="neighbors" role="menuitem">Neighbors</button>
+</div>
 
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script>
 (async function () {
-  // ── Color ──────────────────────────────────────────────────────────────
   const COLOR = d3.scaleOrdinal([
-    "#7aa2f7","#9ece6a","#f7768e","#bb9af7","#ff9e64",
-    "#73daca","#e0af68","#7dcfff","#b4f9f8","#c3e88d",
+    "#6ea8fe", "#91d66d", "#ff6f8a", "#b78cff", "#f5b760",
+    "#67d4d1", "#e6c06b", "#79c7ff", "#9df2ef", "#b9e986",
   ]);
-
-  // ── State ──────────────────────────────────────────────────────────────
-  let graphData = null;
+  const state = {
+    graphData: null,
+    selectedId: null,
+    focusMode: "outgoing",
+    activeCycle: null,
+    labelsVisible: true,
+    layoutPaused: false,
+    serverFilter: "",
+    localSearch: "",
+    activeGroups: new Set(),
+    menuNodeId: null,
+    requestSeq: 0,
+  };
   let simulation = null;
-  let clickedNode = null;
-  let clickState = 0;   // 0=reset 1=outgoing 2=all-connected
-  let activeGroups = new Set();
-  let cycleEdgeKeys = new Set();  // "source|target" for edges in a cycle
+  let pollHandle = null;
+  let loadStartedAt = 0;
+  let outgoing = new Map();
+  let incoming = new Map();
+  let nodeById = new Map();
+  let cycleEdgeKeys = new Set();
+  let cycleNodeSets = [];
 
-  // ── Adjacency (built from raw string IDs) ──────────────────────────────
-  let outgoing = new Map();  // id → [target ids]
-  let incoming = new Map();  // id → [source ids]
-
-  // ── SVG setup ──────────────────────────────────────────────────────────
   const svgEl = document.getElementById("graph");
   const svg = d3.select(svgEl);
-
   let width = svgEl.clientWidth;
   let height = svgEl.clientHeight;
-
-  // Defs: arrow markers
   const defs = svg.append("defs");
   function addMarker(id, color) {
     defs.append("marker")
@@ -216,173 +289,217 @@
         .attr("d", "M0,-4L8,0L0,4Z")
         .attr("fill", color);
   }
-  addMarker("arrow",     "#414868");
-  addMarker("arrow-hl",  "#7aa2f7");
-  addMarker("arrow-dim", "#414868");
-  addMarker("arrow-red", "#f7768e");
+  addMarker("arrow", "#3b4054");
+  addMarker("arrow-hl", "#6ea8fe");
+  addMarker("arrow-red", "#ff6f8a");
 
-  // Zoom container
   const zoomG = svg.append("g");
-  const zoom = d3.zoom().scaleExtent([0.05, 8]).on("zoom", (e) => {
-    zoomG.attr("transform", e.transform);
-  });
+  const zoom = d3.zoom().scaleExtent([0.05, 8]).on("zoom", e => zoomG.attr("transform", e.transform));
   svg.call(zoom).on("dblclick.zoom", null);
-  svg.on("click", onSvgClick);
-
-  // Groups (links and nodes), order matters: links under nodes
+  svg.on("click", () => {
+    hideNodeMenu();
+    clearSelection();
+  });
   const linkG = zoomG.append("g").attr("class", "links");
   const nodeG = zoomG.append("g").attr("class", "nodes");
-
-  // ── Tooltip ────────────────────────────────────────────────────────────
   const tooltip = document.getElementById("tooltip");
+
   function showTip(event, html) {
     tooltip.innerHTML = html;
     tooltip.style.opacity = 1;
     moveTip(event);
   }
   function moveTip(event) {
-    const x = event.clientX + 14;
-    const y = event.clientY - 10;
-    tooltip.style.left = Math.min(x, window.innerWidth - 290) + "px";
-    tooltip.style.top = y + "px";
+    tooltip.style.left = Math.min(event.clientX + 14, window.innerWidth - 330) + "px";
+    tooltip.style.top = Math.max(8, event.clientY - 10) + "px";
   }
   function hideTip() { tooltip.style.opacity = 0; }
-
-  // ── Radius ─────────────────────────────────────────────────────────────
-  function nodeRadius(d) { return Math.max(7, Math.min(22, 7 + d.degree * 1.8)); }
-
-  // ── Loading overlay ────────────────────────────────────────────────────
-  const loadingEl = document.getElementById("loading");
-  const loadingSub = document.getElementById("loading-sub");
-  let pollHandle = null;
-  let loadStartedAt = 0;
-
-  function showLoading(initialMsg) {
-    loadingEl.classList.remove("hidden");
-    loadStartedAt = performance.now();
-    loadingSub.textContent = initialMsg || "starting";
+  function hideNodeMenu() {
+    state.menuNodeId = null;
+    document.getElementById("node-menu").classList.remove("open");
   }
-  function hideLoading() {
-    loadingEl.classList.add("hidden");
-    if (pollHandle) { clearTimeout(pollHandle); pollHandle = null; }
+  function showNodeMenu(event, d) {
+    state.menuNodeId = d.id;
+    const menu = document.getElementById("node-menu");
+    document.getElementById("node-menu-title").textContent = d.label;
+    menu.classList.add("open");
+    const menuWidth = 168;
+    const menuHeight = menu.offsetHeight || 132;
+    const x = Math.min(event.clientX + 12, window.innerWidth - menuWidth - 8);
+    const y = Math.min(event.clientY + 12, window.innerHeight - menuHeight - 8);
+    menu.style.left = Math.max(8, x) + "px";
+    menu.style.top = Math.max(8, y) + "px";
   }
+  function nodeRadius(d) { return Math.max(7, Math.min(22, 7 + d.degree * 1.7)); }
+  function shortName(id) { return id.split("/").slice(-2).join("/"); }
   function fmtElapsed(ms) {
     const s = ms / 1000;
     return s < 60 ? `${s.toFixed(1)}s` : `${(s / 60).toFixed(1)}m`;
   }
-  async function pollStatus(filterStr) {
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function setStatus(text) {
+    document.getElementById("status-line").textContent = text;
+  }
+  function showOverlay(title, sub, opts = {}) {
+    document.getElementById("overlay").classList.remove("hidden");
+    document.getElementById("overlay-title").textContent = title;
+    document.getElementById("overlay-sub").textContent = sub;
+    document.getElementById("overlay-spinner").style.display = opts.spinner === false ? "none" : "";
+    const actions = document.getElementById("overlay-actions");
+    actions.innerHTML = "";
+    (opts.actions || []).forEach(action => {
+      const btn = document.createElement("button");
+      btn.className = "btn" + (action.warn ? " warn" : "");
+      btn.textContent = action.label;
+      btn.addEventListener("click", action.onClick);
+      actions.appendChild(btn);
+    });
+  }
+  function hideOverlay() {
+    document.getElementById("overlay").classList.add("hidden");
+    if (pollHandle) { clearTimeout(pollHandle); pollHandle = null; }
+  }
+
+  async function pollStatus(filterStr, seq) {
     try {
       const url = filterStr ? `/api/status?filter=${encodeURIComponent(filterStr)}` : "/api/status";
       const s = await fetch(url).then(r => r.json());
-      const elapsed = performance.now() - loadStartedAt;
+      if (seq !== state.requestSeq) return;
+      const elapsed = fmtElapsed(performance.now() - loadStartedAt);
       let msg;
-      if (s.cached) msg = `cache hit · loading (${fmtElapsed(elapsed)})`;
-      else if (s.state === "building") msg = `building graph · ${fmtElapsed(elapsed)}`;
-      else if (s.state === "error") msg = `error: ${s.error || "unknown"}`;
-      else if (s.state === "ready") msg = `ready · loading (${fmtElapsed(elapsed)})`;
-      else msg = `waiting · ${fmtElapsed(elapsed)}`;
-      loadingSub.textContent = msg;
+      if (s.cached) msg = `Cache hit - loading (${elapsed})`;
+      else if (s.state === "building") msg = `Building graph - ${elapsed}`;
+      else if (s.state === "error") msg = `Error: ${s.error || "unknown"}`;
+      else if (s.state === "ready") msg = `Ready - loading (${elapsed})`;
+      else msg = `Waiting - ${elapsed}`;
+      setStatus(msg);
+      document.getElementById("overlay-sub").textContent = msg;
     } catch {
-      loadingSub.textContent = `connecting · ${fmtElapsed(performance.now() - loadStartedAt)}`;
+      if (seq === state.requestSeq) {
+        const msg = `Connecting - ${fmtElapsed(performance.now() - loadStartedAt)}`;
+        setStatus(msg);
+        document.getElementById("overlay-sub").textContent = msg;
+      }
     }
-    pollHandle = setTimeout(() => pollStatus(filterStr), 700);
+    pollHandle = setTimeout(() => pollStatus(filterStr, seq), 700);
   }
 
-  // ── Load & render ──────────────────────────────────────────────────────
-  async function loadGraph(filterStr) {
-    showLoading("starting");
-    pollStatus(filterStr);
-    const url = filterStr ? `/api/graph?filter=${encodeURIComponent(filterStr)}` : "/api/graph";
+  async function loadGraph(filterStr = "") {
+    const seq = ++state.requestSeq;
+    state.serverFilter = filterStr || "";
+    state.selectedId = null;
+    state.activeCycle = null;
+    showOverlay("Loading graph", "Starting...");
+    setStatus("Loading graph...");
+    loadStartedAt = performance.now();
+    pollStatus(state.serverFilter, seq);
+    const url = state.serverFilter ? `/api/graph?filter=${encodeURIComponent(state.serverFilter)}` : "/api/graph";
     try {
-      graphData = await fetch(url).then(r => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      });
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (seq !== state.requestSeq) return;
+      state.graphData = data;
+      prepareGraphData();
+      renderAll();
+      const n = data.stats?.node_count || 0;
+      if (n === 0) {
+        const filtered = Boolean(state.serverFilter);
+        showOverlay(
+          filtered ? "No matching stacks" : "No dependencies found",
+          filtered ? `Filter "${state.serverFilter}" returned no stacks.` : "No Terraform remote-state dependencies were found.",
+          { spinner: false, actions: [{ label: filtered ? "Clear filter" : "Retry", onClick: () => filtered ? clearServerFilter() : loadGraph(state.serverFilter) }] }
+        );
+      } else {
+        hideOverlay();
+      }
+      setStatus(`Loaded ${n} stacks`);
     } catch (e) {
-      loadingSub.textContent = `failed: ${e.message}`;
-      return;
+      if (seq !== state.requestSeq) return;
+      setStatus(`Load failed: ${e.message}`);
+      showOverlay("Graph load failed", e.message, {
+        spinner: false,
+        actions: [
+          { label: "Retry", onClick: () => loadGraph(state.serverFilter) },
+          { label: "Clear filter", onClick: clearServerFilter },
+        ],
+      });
     }
+  }
 
-    // Build adjacency before simulation mutates links (source/target are still string IDs here)
-    outgoing = new Map(graphData.nodes.map(n => [n.id, []]));
-    incoming = new Map(graphData.nodes.map(n => [n.id, []]));
-    graphData.links.forEach(l => {
+  function prepareGraphData() {
+    const data = state.graphData;
+    outgoing = new Map(data.nodes.map(n => [n.id, []]));
+    incoming = new Map(data.nodes.map(n => [n.id, []]));
+    nodeById = new Map(data.nodes.map(n => [n.id, n]));
+    data.links.forEach(l => {
       outgoing.get(l.source)?.push(l.target);
       incoming.get(l.target)?.push(l.source);
     });
-
-    // Build cycle edge set: edge s→t is a cycle edge if both are in the same SCC
-    const cycleNodeSets = (graphData.cycles || []).map(c => new Set(c));
+    data.nodes.forEach(n => {
+      n.outCount = outgoing.get(n.id)?.length || 0;
+      n.inCount = incoming.get(n.id)?.length || 0;
+    });
+    cycleNodeSets = (data.cycles || []).map(c => new Set(c));
     cycleEdgeKeys = new Set();
-    graphData.links.forEach(l => {
-      for (const scc of cycleNodeSets) {
-        if (scc.has(l.source) && scc.has(l.target)) {
+    data.links.forEach(l => {
+      for (const c of cycleNodeSets) {
+        if (c.has(l.source) && c.has(l.target)) {
           cycleEdgeKeys.add(`${l.source}|${l.target}`);
           break;
         }
       }
     });
+    state.activeGroups = new Set(data.groups || []);
+  }
 
-    // Render cycles sidebar section
-    const cyclesSection = document.getElementById("cycles-section");
-    const cyclesList = document.getElementById("cycles-list");
-    const cycles = graphData.cycles || [];
-    if (cycles.length > 0) {
-      cyclesSection.style.display = "";
-      cyclesList.innerHTML = cycles.map((cycle, i) => {
-        const labels = cycle.map(id => {
-          const n = graphData.nodes.find(n => n.id === id);
-          return n ? n.label : id.split("/").slice(-2).join("/");
-        });
-        return `<div style="margin-bottom:4px">${i + 1}. ${labels.join(" → ")}</div>`;
-      }).join("");
-    } else {
-      cyclesSection.style.display = "none";
-    }
-
-    activeGroups = new Set(graphData.groups);
-    renderGroupButtons(graphData.groups);
-
-    const cc = graphData.stats.cycle_count || 0;
-    document.getElementById("stats").textContent =
-      `${graphData.stats.node_count} stacks · ${graphData.stats.edge_count} edges` +
-      (cc > 0 ? ` · ${cc} cycle${cc !== 1 ? "s" : ""}` : "");
-
+  function renderAll() {
+    updateMetrics();
+    renderGroupButtons();
+    renderStackList();
+    renderCycles();
     renderGraph();
-    hideLoading();
+    renderDetail();
+  }
+
+  function updateMetrics() {
+    const stats = state.graphData?.stats || {};
+    document.getElementById("metric-nodes").textContent = stats.node_count || 0;
+    document.getElementById("metric-edges").textContent = stats.edge_count || 0;
+    document.getElementById("metric-groups").textContent = state.graphData?.groups?.length || 0;
+    document.getElementById("metric-cycles").textContent = stats.cycle_count || 0;
+    document.getElementById("active-filter").textContent = state.serverFilter ? `Filter: ${state.serverFilter}` : "Filter: all stacks";
   }
 
   function renderGraph() {
-    // Reset state
-    clickedNode = null;
-    clickState = 0;
-    clearNodeDetail();
+    if (simulation) simulation.stop();
     linkG.selectAll("*").remove();
     nodeG.selectAll("*").remove();
-    if (simulation) simulation.stop();
-
-    const nodes = graphData.nodes.map(d => ({ ...d }));
-    const links = graphData.links.map(d => ({ ...d }));
-
+    const nodes = state.graphData.nodes.map(d => ({ ...d }));
+    const links = state.graphData.links.map(d => ({ ...d }));
     width = svgEl.clientWidth;
     height = svgEl.clientHeight;
 
-    // Simulation
     simulation = d3.forceSimulation(nodes)
-      .force("link", d3.forceLink(links).id(d => d.id).distance(d => 130).strength(0.4))
-      .force("charge", d3.forceManyBody().strength(-350))
+      .force("link", d3.forceLink(links).id(d => d.id).distance(130).strength(0.4))
+      .force("charge", d3.forceManyBody().strength(-360))
       .force("center", d3.forceCenter(width / 2, height / 2))
-      .force("collide", d3.forceCollide().radius(d => nodeRadius(d) + 20));
+      .force("collide", d3.forceCollide().radius(d => nodeRadius(d) + 22));
 
-    // Links (D3 forceLink has already mutated source/target to node objects by this point)
-    const isCycle = l => cycleEdgeKeys.has(`${l.source.id}|${l.target.id}`);
     const link = linkG.selectAll("line")
       .data(links)
       .join("line")
-        .attr("class", l => "link" + (isCycle(l) ? " cycle" : ""))
-        .attr("marker-end", l => isCycle(l) ? "url(#arrow-red)" : "url(#arrow)");
+        .attr("class", l => "link" + (cycleEdgeKeys.has(`${l.source.id}|${l.target.id}`) ? " cycle" : ""))
+        .attr("marker-end", l => cycleEdgeKeys.has(`${l.source.id}|${l.target.id}`) ? "url(#arrow-red)" : "url(#arrow)");
 
-    // Nodes
     const node = nodeG.selectAll("g")
       .data(nodes)
       .join("g")
@@ -392,26 +509,23 @@
     node.append("circle")
       .attr("r", d => nodeRadius(d))
       .attr("fill", d => COLOR(d.group))
-      .attr("stroke", d => d3.color(COLOR(d.group)).darker(0.6));
+      .attr("stroke", d => d3.color(COLOR(d.group)).darker(0.65));
 
     node.append("text")
       .attr("dy", "0.35em")
-      .attr("x", d => nodeRadius(d) + 4)
+      .attr("x", d => nodeRadius(d) + 5)
       .text(d => d.label.split("/").pop());
 
-    // Interactions
     node
-      .on("mouseover", (e, d) => showTip(e,
-        `<strong>${d.label}</strong><br><span style="color:#565f89">${d.id}</span><br>group: ${d.group}<br>degree: ${d.degree}`
-      ))
+      .on("mouseover", (e, d) => showTip(e, `<strong>${escapeHtml(d.label)}</strong><br>${escapeHtml(d.id)}<br>in: ${d.inCount} - out: ${d.outCount}`))
       .on("mousemove", moveTip)
       .on("mouseout", hideTip)
-      .on("click", (e, d) => onNodeClick(e, d, node, link));
+      .on("click", (e, d) => {
+        e.stopPropagation();
+        hideTip();
+        showNodeMenu(e, d);
+      });
 
-    // Apply group filter on render
-    applyGroupFilter(node, link);
-
-    // Tick
     simulation.on("tick", () => {
       link
         .attr("x1", d => d.source.x)
@@ -420,7 +534,9 @@
         .attr("y2", d => adjustEnd(d.source, d.target, nodeRadius(d.target) + 9).y);
       node.attr("transform", d => `translate(${d.x},${d.y})`);
     });
-
+    document.getElementById("graph-wrap").classList.toggle("labels-hidden", !state.labelsVisible);
+    applyVisualState();
+    setTimeout(fitGraph, 250);
   }
 
   function adjustEnd(src, tgt, offset) {
@@ -430,264 +546,310 @@
     return { x: tgt.x - (dx / dist) * offset, y: tgt.y - (dy / dist) * offset };
   }
 
-  // ── Fit graph to viewport ──────────────────────────────────────────────
   function fitGraph() {
-    const bounds = zoomG.node().getBBox();
+    const node = zoomG.node();
+    if (!node) return;
+    const bounds = node.getBBox();
     if (!bounds.width || !bounds.height) return;
-    const pad = 40;
-    const scale = Math.min(
-      (width - pad * 2) / bounds.width,
-      (height - pad * 2) / bounds.height,
-      1.5
-    );
+    const pad = 44;
+    const scale = Math.min((width - pad * 2) / bounds.width, (height - pad * 2) / bounds.height, 1.4);
     const tx = (width - bounds.width * scale) / 2 - bounds.x * scale;
     const ty = (height - bounds.height * scale) / 2 - bounds.y * scale;
-    svg.transition().duration(600).call(
-      zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale)
-    );
+    svg.transition().duration(450).call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale));
   }
 
-  // ── Zoom controls ──────────────────────────────────────────────────────
-  document.getElementById("zoom-in").addEventListener("click", () => {
-    svg.transition().duration(250).call(zoom.scaleBy, 1.4);
-  });
-  document.getElementById("zoom-out").addEventListener("click", () => {
-    svg.transition().duration(250).call(zoom.scaleBy, 1 / 1.4);
-  });
-  document.getElementById("zoom-reset").addEventListener("click", () => fitGraph());
-
-  // ── Dim opacity slider ─────────────────────────────────────────────────
-  const dimSlider = document.getElementById("dim-opacity");
-  const dimValue = document.getElementById("dim-opacity-value");
-  dimSlider.addEventListener("input", e => {
-    const v = e.target.value;
-    document.documentElement.style.setProperty("--dim-opacity", v);
-    dimValue.textContent = Number(v).toFixed(2);
-  });
-
-  // ── Node click ─────────────────────────────────────────────────────────
-  function onNodeClick(event, d, node, link) {
-    event.stopPropagation();
-    hideTip();
-
-    if (clickedNode === d.id) {
-      clickState = (clickState + 1) % 3;
-    } else {
-      clickedNode = d.id;
-      clickState = 1;
-    }
-
-    if (clickState === 0) {
-      clickedNode = null;
-      resetHighlight(node, link);
-      clearNodeDetail();
-    } else {
-      applyHighlight(d, clickState, node, link);
-      showNodeDetail(d);
-    }
-  }
-
-  function onSvgClick() {
-    clickedNode = null;
-    clickState = 0;
-    const node = nodeG.selectAll("g");
-    const link = linkG.selectAll("line");
-    resetHighlight(node, link);
-    clearNodeDetail();
-  }
-
-  // ── Highlight ──────────────────────────────────────────────────────────
-  function getVisible(id, state) {
+  function getVisibleSet(id) {
     const visible = new Set([id]);
-    if (state === 1) {
-      // outgoing = what this stack depends on
+    if (state.focusMode === "outgoing" || state.focusMode === "neighbors") {
       (outgoing.get(id) || []).forEach(t => visible.add(t));
-    } else {
-      // all connected
-      (outgoing.get(id) || []).forEach(t => visible.add(t));
+    }
+    if (state.focusMode === "incoming" || state.focusMode === "neighbors") {
       (incoming.get(id) || []).forEach(s => visible.add(s));
     }
     return visible;
   }
 
-  function applyHighlight(d, state, node, link) {
-    const visible = getVisible(d.id, state);
+  function applyVisualState() {
+    const node = nodeG.selectAll("g");
+    const link = linkG.selectAll("line");
+    const q = state.localSearch.trim().toLowerCase();
+    const matchesSearch = id => !q || id.toLowerCase().includes(q) || (nodeById.get(id)?.label || "").toLowerCase().includes(q);
+    const cycleSet = state.activeCycle !== null ? cycleNodeSets[state.activeCycle] : null;
+    const focusSet = state.selectedId ? getVisibleSet(state.selectedId) : null;
 
     node
-      .classed("dim", n => !visible.has(n.id))
-      .classed("focused", n => n.id === d.id);
+      .classed("focused", d => d.id === state.selectedId)
+      .classed("cycle-active", d => Boolean(cycleSet?.has(d.id)))
+      .classed("dim", d => {
+        if (!state.activeGroups.has(d.group)) return true;
+        if (!matchesSearch(d.id)) return true;
+        if (cycleSet) return !cycleSet.has(d.id);
+        if (focusSet) return !focusSet.has(d.id);
+        return false;
+      });
 
     link
-      .classed("dim", l => !visible.has(l.source.id) || !visible.has(l.target.id))
-      .classed("hl", l => visible.has(l.source.id) && visible.has(l.target.id))
+      .classed("hl", l => {
+        const sid = l.source.id, tid = l.target.id;
+        return Boolean(focusSet?.has(sid) && focusSet?.has(tid));
+      })
+      .classed("cycle-active", l => {
+        const sid = l.source.id, tid = l.target.id;
+        return Boolean(cycleSet?.has(sid) && cycleSet?.has(tid));
+      })
+      .classed("dim", l => {
+        const sid = l.source.id, tid = l.target.id;
+        const source = nodeById.get(sid), target = nodeById.get(tid);
+        if (!source || !target) return true;
+        if (!state.activeGroups.has(source.group) || !state.activeGroups.has(target.group)) return true;
+        if (!matchesSearch(sid) && !matchesSearch(tid)) return true;
+        if (cycleSet) return !(cycleSet.has(sid) && cycleSet.has(tid));
+        if (focusSet) return !(focusSet.has(sid) && focusSet.has(tid));
+        return false;
+      })
       .attr("marker-end", l => {
         const sid = l.source.id, tid = l.target.id;
-        if (visible.has(sid) && visible.has(tid)) return "url(#arrow-hl)";
+        if (cycleSet?.has(sid) && cycleSet?.has(tid)) return "url(#arrow-red)";
+        if (focusSet?.has(sid) && focusSet?.has(tid)) return "url(#arrow-hl)";
         if (cycleEdgeKeys.has(`${sid}|${tid}`)) return "url(#arrow-red)";
         return "url(#arrow)";
       });
+    updateStackListSelection();
+    renderDetail();
+    renderCycles();
   }
 
-  function resetHighlight(node, link) {
-    node.classed("dim focused", false);
-    link.classed("dim hl", false)
-      .attr("marker-end", l => cycleEdgeKeys.has(`${l.source.id}|${l.target.id}`) ? "url(#arrow-red)" : "url(#arrow)");
+  function renderStackList() {
+    const list = document.getElementById("stack-list");
+    list.innerHTML = "";
+    const q = state.localSearch.trim().toLowerCase();
+    const nodes = (state.graphData?.nodes || [])
+      .filter(n => !q || n.id.toLowerCase().includes(q) || n.label.toLowerCase().includes(q))
+      .sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    document.getElementById("stack-count").textContent = `${nodes.length} shown`;
+    if (nodes.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "hint";
+      empty.style.padding = "9px";
+      empty.textContent = "No loaded stacks match local search.";
+      list.appendChild(empty);
+      return;
+    }
+    nodes.forEach(n => {
+      const btn = document.createElement("button");
+      btn.className = "stack-row";
+      btn.dataset.id = n.id;
+      btn.innerHTML = `
+        <span>
+          <span class="name">${escapeHtml(n.label)}</span>
+          <span class="meta">${escapeHtml(n.group)}</span>
+        </span>
+        <span class="counts">in ${n.inCount} / out ${n.outCount}</span>`;
+      btn.addEventListener("click", () => selectStack(n.id));
+      list.appendChild(btn);
+    });
+    updateStackListSelection();
   }
 
-  // ── Group buttons ──────────────────────────────────────────────────────
-  function renderGroupButtons(groups) {
+  function updateStackListSelection() {
+    document.querySelectorAll(".stack-row").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.id === state.selectedId);
+    });
+  }
+
+  function renderDetail() {
+    const panel = document.getElementById("node-detail");
+    if (!state.selectedId || !nodeById.has(state.selectedId)) {
+      panel.textContent = "Select a stack from graph or list.";
+      return;
+    }
+    const n = nodeById.get(state.selectedId);
+    const deps = outgoing.get(n.id) || [];
+    const usedBy = incoming.get(n.id) || [];
+    const inCycle = cycleNodeSets.some(s => s.has(n.id));
+    panel.innerHTML = `
+      <h3>${escapeHtml(n.label)}</h3>
+      <div class="node-path">${escapeHtml(n.id)}</div>
+      <div class="hint">group ${escapeHtml(n.group)} - degree ${n.degree} - ${inCycle ? "in cycle" : "no cycle"}</div>
+      ${neighborBlock("Depends on", deps)}
+      ${neighborBlock("Used by", usedBy)}
+    `;
+    panel.querySelectorAll("[data-neighbor]").forEach(btn => {
+      btn.addEventListener("click", () => selectStack(btn.dataset.neighbor));
+    });
+  }
+
+  function neighborBlock(title, ids) {
+    const rows = ids.length
+      ? ids.map(id => `<button class="neighbor" data-neighbor="${escapeHtml(id)}">${escapeHtml(shortName(id))}</button>`).join("")
+      : `<div class="hint">none</div>`;
+    return `<div class="neighbor-title">${title} (${ids.length})</div>${rows}`;
+  }
+
+  function renderGroupButtons() {
     const container = document.getElementById("group-list");
     container.innerHTML = "";
-    groups.forEach(g => {
+    (state.graphData?.groups || []).forEach(g => {
       const btn = document.createElement("button");
       btn.className = "group-btn active";
+      btn.dataset.group = g;
       btn.textContent = g.split("/").pop();
       btn.title = g;
-      btn.dataset.group = g;
       btn.style.background = COLOR(g);
       btn.style.borderColor = COLOR(g);
       btn.addEventListener("click", () => {
-        if (activeGroups.has(g)) {
-          activeGroups.delete(g);
-          btn.classList.remove("active");
-          btn.style.background = "";
-          btn.style.color = "";
-        } else {
-          activeGroups.add(g);
-          btn.classList.add("active");
-          btn.style.background = COLOR(g);
-          btn.style.color = "";
-        }
-        const node = nodeG.selectAll("g");
-        const link = linkG.selectAll("line");
-        applyGroupFilter(node, link);
-        syncToggleAllLabel(groups);
+        if (state.activeGroups.has(g)) state.activeGroups.delete(g);
+        else state.activeGroups.add(g);
+        syncGroupButtons();
+        applyVisualState();
       });
       container.appendChild(btn);
     });
-    syncToggleAllLabel(groups);
+    syncGroupButtons();
   }
 
-  function syncToggleAllLabel(groups) {
-    const btn = document.getElementById("toggle-all-groups");
-    btn.textContent = activeGroups.size === groups.length ? "none" : "all";
-  }
-
-  document.getElementById("toggle-all-groups").addEventListener("click", () => {
-    const groups = graphData?.groups || [];
-    const allActive = activeGroups.size === groups.length;
-    if (allActive) {
-      activeGroups.clear();
-    } else {
-      groups.forEach(g => activeGroups.add(g));
-    }
+  function syncGroupButtons() {
+    const groups = state.graphData?.groups || [];
     document.querySelectorAll(".group-btn").forEach(btn => {
-      const g = btn.dataset.group;
-      if (activeGroups.has(g)) {
-        btn.classList.add("active");
-        btn.style.background = COLOR(g);
-      } else {
-        btn.classList.remove("active");
-        btn.style.background = "";
-      }
+      const active = state.activeGroups.has(btn.dataset.group);
+      btn.classList.toggle("active", active);
+      if (active) btn.style.background = COLOR(btn.dataset.group);
+      else btn.style.background = "";
     });
-    const node = nodeG.selectAll("g");
-    const link = linkG.selectAll("line");
-    applyGroupFilter(node, link);
-    syncToggleAllLabel(groups);
-  });
-
-  function applyGroupFilter(node, link) {
-    node.classed("dim", d => !activeGroups.has(d.group));
-    link.classed("dim", d => {
-      const srcGroup = d.source.group || "";
-      const tgtGroup = d.target.group || "";
-      return !activeGroups.has(srcGroup) || !activeGroups.has(tgtGroup);
-    });
+    document.getElementById("toggle-all-groups").textContent = state.activeGroups.size === groups.length ? "none" : "all";
   }
 
-  // ── Search ─────────────────────────────────────────────────────────────
-  document.getElementById("search").addEventListener("input", e => {
-    const q = e.target.value.trim().toLowerCase();
-    const node = nodeG.selectAll("g");
-    const link = linkG.selectAll("line");
-    if (!q) {
-      applyGroupFilter(node, link);
+  function renderCycles() {
+    const section = document.getElementById("cycles-section");
+    const list = document.getElementById("cycles-list");
+    const cycles = state.graphData?.cycles || [];
+    if (!cycles.length) {
+      section.style.display = "none";
       return;
     }
-    const matched = new Set(
-      (graphData?.nodes || []).filter(n => n.id.toLowerCase().includes(q)).map(n => n.id)
-    );
-    node.classed("dim", d => !matched.has(d.id));
-    link.classed("dim", d => !matched.has(d.source.id) && !matched.has(d.target.id));
-  });
+    section.style.display = "";
+    list.innerHTML = "";
+    cycles.forEach((cycle, index) => {
+      const row = document.createElement("div");
+      row.className = "cycle-row" + (state.activeCycle === index ? " active" : "");
+      row.innerHTML = `
+        <div class="cycle-head">
+          <strong>Cycle ${index + 1}</strong>
+          <button class="btn cycle-focus" data-cycle="${index}">Focus</button>
+        </div>
+        <div>${cycle.map((id, i) => `${i ? " -> " : ""}<button class="cycle-node" data-cycle-node="${escapeHtml(id)}">${escapeHtml(shortName(id))}</button>`).join("")}</div>
+      `;
+      row.querySelector("[data-cycle]").addEventListener("click", () => focusCycle(index));
+      row.querySelectorAll("[data-cycle-node]").forEach(btn => {
+        btn.addEventListener("click", () => selectStack(btn.dataset.cycleNode));
+      });
+      list.appendChild(row);
+    });
+  }
 
-  // ── Stack filter (server-side reload) ─────────────────────────────────
-  let filterDebounce = null;
-  document.getElementById("stack-filter").addEventListener("input", e => {
-    clearTimeout(filterDebounce);
-    filterDebounce = setTimeout(() => {
-      loadGraph(e.target.value.trim() || null);
-    }, 500);
-  });
-
-  // ── Reset ──────────────────────────────────────────────────────────────
-  document.getElementById("reset-btn").addEventListener("click", () => {
-    document.getElementById("search").value = "";
+  function selectStack(id) {
+    if (!nodeById.has(id)) return;
+    state.selectedId = id;
+    state.activeCycle = null;
+    hideNodeMenu();
+    applyVisualState();
+  }
+  function selectStackWithMode(id, mode) {
+    state.focusMode = mode;
+    selectStack(id);
+  }
+  function focusCycle(index) {
+    state.activeCycle = index;
+    state.selectedId = null;
+    hideNodeMenu();
+    applyVisualState();
+  }
+  function clearSelection() {
+    state.selectedId = null;
+    state.activeCycle = null;
+    hideNodeMenu();
+    applyVisualState();
+  }
+  function clearServerFilter() {
     document.getElementById("stack-filter").value = "";
-    loadGraph(null);
-  });
-
-  // ── Node detail panel ──────────────────────────────────────────────────
-  function showNodeDetail(d) {
-    const deps = outgoing.get(d.id) || [];
-    const usedBy = incoming.get(d.id) || [];
-    const li = ids => ids.length
-      ? ids.map(id => `<li>${id.split("/").slice(-2).join("/")}</li>`).join("")
-      : `<li style="color:var(--fg3)">none</li>`;
-
-    document.getElementById("node-detail").innerHTML = `
-      <h3>${d.label}</h3>
-      <div class="node-path">${d.id}</div>
-      <div class="deps-section">
-        <div class="label">Depends on (${deps.length})</div>
-        <ul>${li(deps)}</ul>
-      </div>
-      <br>
-      <div class="used-by-section">
-        <div class="label">Used by (${usedBy.length})</div>
-        <ul>${li(usedBy)}</ul>
-      </div>
-    `;
+    loadGraph("");
   }
 
-  function clearNodeDetail() {
-    document.getElementById("node-detail").innerHTML = '<span style="color:var(--fg3)">Click a node</span>';
-  }
-
-  // ── Drag ───────────────────────────────────────────────────────────────
   function dragBehavior(sim) {
     return d3.drag()
       .on("start", (e, d) => {
-        if (!e.active) sim.alphaTarget(0.3).restart();
+        if (!e.active && !state.layoutPaused) sim.alphaTarget(0.3).restart();
         d.fx = d.x; d.fy = d.y;
       })
       .on("drag", (e, d) => { d.fx = e.x; d.fy = e.y; })
       .on("end", (e, d) => {
-        if (!e.active) sim.alphaTarget(0);
-        d.fx = null; d.fy = null;
+        if (!e.active && !state.layoutPaused) sim.alphaTarget(0);
+        if (!state.layoutPaused) { d.fx = null; d.fy = null; }
       });
   }
 
-  // ── Resize ─────────────────────────────────────────────────────────────
+  document.getElementById("fit-btn").addEventListener("click", fitGraph);
+  document.getElementById("zoom-reset").addEventListener("click", fitGraph);
+  document.getElementById("zoom-in").addEventListener("click", () => svg.transition().duration(180).call(zoom.scaleBy, 1.35));
+  document.getElementById("zoom-out").addEventListener("click", () => svg.transition().duration(180).call(zoom.scaleBy, 1 / 1.35));
+  document.getElementById("clear-btn").addEventListener("click", () => {
+    document.getElementById("search").value = "";
+    state.localSearch = "";
+    clearSelection();
+    renderStackList();
+    applyVisualState();
+  });
+  document.getElementById("pause-btn").addEventListener("click", e => {
+    state.layoutPaused = !state.layoutPaused;
+    e.target.textContent = state.layoutPaused ? "Resume" : "Pause";
+    e.target.classList.toggle("active", state.layoutPaused);
+    if (simulation) {
+      if (state.layoutPaused) simulation.stop();
+      else simulation.alpha(0.15).restart();
+    }
+  });
+  document.getElementById("labels-btn").addEventListener("click", e => {
+    state.labelsVisible = !state.labelsVisible;
+    e.target.textContent = state.labelsVisible ? "Hide labels" : "Show labels";
+    e.target.classList.toggle("active", !state.labelsVisible);
+    document.getElementById("graph-wrap").classList.toggle("labels-hidden", !state.labelsVisible);
+  });
+  document.getElementById("toggle-all-groups").addEventListener("click", () => {
+    const groups = state.graphData?.groups || [];
+    if (state.activeGroups.size === groups.length) state.activeGroups.clear();
+    else groups.forEach(g => state.activeGroups.add(g));
+    syncGroupButtons();
+    applyVisualState();
+  });
+  document.getElementById("node-menu").addEventListener("click", e => {
+    const btn = e.target.closest("[data-menu-mode]");
+    if (!btn || !state.menuNodeId) return;
+    selectStackWithMode(state.menuNodeId, btn.dataset.menuMode);
+  });
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#node-menu") && !e.target.closest("svg")) hideNodeMenu();
+  });
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") hideNodeMenu();
+  });
+  document.getElementById("search").addEventListener("input", e => {
+    state.localSearch = e.target.value;
+    renderStackList();
+    applyVisualState();
+  });
+  let filterDebounce = null;
+  document.getElementById("stack-filter").addEventListener("input", e => {
+    clearTimeout(filterDebounce);
+    const value = e.target.value.trim();
+    filterDebounce = setTimeout(() => loadGraph(value), 500);
+  });
   window.addEventListener("resize", () => {
     width = svgEl.clientWidth;
     height = svgEl.clientHeight;
-    if (simulation) simulation.force("center", d3.forceCenter(width / 2, height / 2)).alpha(0.1).restart();
+    if (simulation && !state.layoutPaused) simulation.force("center", d3.forceCenter(width / 2, height / 2)).alpha(0.1).restart();
   });
 
-  // ── Boot ───────────────────────────────────────────────────────────────
-  await loadGraph(null);
+  await loadGraph("");
 })();
 </script>
 </body>
