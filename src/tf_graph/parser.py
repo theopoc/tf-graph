@@ -71,8 +71,12 @@ def parse_files_parallel(paths: list[Path]) -> dict[Path, dict]:
     return parsed
 
 
-def extract_backend_key(hcl_dict: dict) -> str | None:
-    """Return canonical state key for S3 (key), GCS (prefix), or AzureRM (key) backends."""
+def extract_backend_key(hcl_dict: dict) -> tuple[str | None, str] | None:
+    """Return (container, key) tuple for S3/GCS/AzureRM backends.
+
+    container is bucket (s3/gcs) or storage_account_name/container_name (azurerm).
+    May be None when not declared in the backend block (partial config).
+    """
     for tf_block in hcl_dict.get("terraform", []):
         for backend_entry in tf_block.get("backend", []):
             for backend_type_raw, cfg in backend_entry.items():
@@ -81,13 +85,18 @@ def extract_backend_key(hcl_dict: dict) -> str | None:
                 backend_type = _unq(backend_type_raw)
                 if backend_type == "s3":
                     if raw := cfg.get("key"):
-                        return _unq(raw)
+                        bucket = _unq(cfg["bucket"]) if cfg.get("bucket") else None
+                        return (bucket, _unq(raw))
                 elif backend_type == "gcs":
                     if raw := cfg.get("prefix"):
-                        return _unq(raw)
+                        bucket = _unq(cfg["bucket"]) if cfg.get("bucket") else None
+                        return (bucket, _unq(raw))
                 elif backend_type == "azurerm":
                     if raw := cfg.get("key"):
-                        return _unq(raw)
+                        sa = _unq(cfg["storage_account_name"]) if cfg.get("storage_account_name") else None
+                        cn = _unq(cfg["container_name"]) if cfg.get("container_name") else None
+                        container = f"{sa}/{cn}" if sa and cn else (sa or cn)
+                        return (container, _unq(raw))
     return None
 
 
@@ -125,9 +134,13 @@ def resolve_vars(key: str, var_map: dict[str, str]) -> str | None:
         return None
 
 
-def extract_remote_state_refs(hcl_dict: dict) -> list[str]:
-    """Return raw config keys from all terraform_remote_state data sources (vars not yet resolved)."""
-    keys: list[str] = []
+def extract_remote_state_refs(hcl_dict: dict) -> list[tuple[str | None, str]]:
+    """Return raw (container, key) tuples from terraform_remote_state data sources.
+
+    container is bucket (s3/gcs) or storage_account_name/container_name (azurerm).
+    Vars not yet resolved. May be None if absent in the config block.
+    """
+    refs: list[tuple[str | None, str]] = []
     for data_block in hcl_dict.get("data", []):
         for type_raw, instances in data_block.items():
             if type_raw == "__is_block__":
@@ -138,11 +151,21 @@ def extract_remote_state_refs(hcl_dict: dict) -> list[str]:
                 if name_raw == "__is_block__":
                     continue
                 config = cfg.get("config", {})
-                raw = config.get("key") or config.get("prefix")
-                if raw is None:
+                raw_key = config.get("key") or config.get("prefix")
+                if raw_key is None:
                     continue
-                keys.append(_unq(raw))
-    return keys
+                if config.get("bucket"):
+                    container = _unq(config["bucket"])
+                elif config.get("storage_account_name") and config.get("container_name"):
+                    container = f"{_unq(config['storage_account_name'])}/{_unq(config['container_name'])}"
+                elif config.get("storage_account_name"):
+                    container = _unq(config["storage_account_name"])
+                elif config.get("container_name"):
+                    container = _unq(config["container_name"])
+                else:
+                    container = None
+                refs.append((container, _unq(raw_key)))
+    return refs
 
 
 def _walk_tf_dirs(root: Path) -> tuple[list[Path], list[Path]]:
@@ -249,18 +272,25 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
     log.info("tf parse done parsed=%d errors=%d duration=%.3fs workers=%d rss=%.1fMB",
              len(parsed), parse_errors, time.monotonic() - t_parse, _MAX_WORKERS, _rss_mb())
 
-    key_to_stack: dict[str, str] = {}
+    # Indexed by (container, normalized_key) — container disambiguates same-key stacks
+    # across separate buckets/accounts. Also keep a key-only fallback map.
+    tuple_to_stack: dict[tuple[str | None, str], str] = {}
+    key_to_stacks: dict[str, list[str]] = defaultdict(list)
     basename_to_stacks: dict[str, list[str]] = defaultdict(list)
     for tf_file, hcl in parsed.items():
-        raw_key = extract_backend_key(hcl)
-        if not raw_key:
+        backend = extract_backend_key(hcl)
+        if not backend:
             continue
+        container, raw_key = backend
         stack_dir = str(tf_file.parent.relative_to(root))
         norm = normalize_key(raw_key)
-        key_to_stack[norm] = stack_dir
-        key_to_stack[raw_key] = stack_dir
+        tuple_to_stack[(container, norm)] = stack_dir
+        tuple_to_stack[(container, raw_key)] = stack_dir
+        key_to_stacks[norm].append(stack_dir)
+        if raw_key != norm:
+            key_to_stacks[raw_key].append(stack_dir)
         basename_to_stacks[basename_key(norm)].append(stack_dir)
-    log.info("stacks indexed=%d rss=%.1fMB", len(key_to_stack) // 2, _rss_mb())
+    log.info("stacks indexed=%d rss=%.1fMB", len({s for s in tuple_to_stack.values()}), _rss_mb())
 
     # Build per-stack variable maps: defaults from variables.tf + overrides from .tfvars
     dir_var_map: dict[Path, dict[str, str]] = defaultdict(dict)
@@ -272,27 +302,46 @@ def build_graph(filter_str: str | None = None, tf_root: str | None = None) -> di
     for tfvars_file, hcl in tfvars_parsed.items():
         dir_var_map[tfvars_file.parent].update(extract_tfvars_values(hcl))
 
+    def _resolve(raw: str | None, vm: dict[str, str]) -> str | None:
+        if raw is None:
+            return None
+        if _RE_VAR.search(raw):
+            return resolve_vars(raw, vm)
+        return raw
+
     unresolved_keys: set[str] = set()
     edges: set[tuple[str, str]] = set()
     for tf_file, hcl in parsed.items():
         source = str(tf_file.parent.relative_to(root))
         var_map = dir_var_map.get(tf_file.parent, {})
-        for raw_key in extract_remote_state_refs(hcl):
-            ref_key = resolve_vars(raw_key, var_map) if _RE_VAR.search(raw_key) else raw_key
+        for raw_container, raw_key in extract_remote_state_refs(hcl):
+            ref_container = _resolve(raw_container, var_map) if raw_container else None
+            ref_key = _resolve(raw_key, var_map)
             if ref_key is None:
                 unresolved_keys.add(raw_key)
                 continue
-            resolved = None
+            resolved: str | None = None
             norm = normalize_key(ref_key)
-            if norm in key_to_stack:
-                resolved = key_to_stack[norm]
-            elif ref_key in key_to_stack:
-                resolved = key_to_stack[ref_key]
+            # 1) exact (container, key) match — most specific
+            if ref_container and (ref_container, norm) in tuple_to_stack:
+                resolved = tuple_to_stack[(ref_container, norm)]
+            elif ref_container and (ref_container, ref_key) in tuple_to_stack:
+                resolved = tuple_to_stack[(ref_container, ref_key)]
             else:
-                bname = basename_key(norm)
-                candidates = basename_to_stacks.get(bname, [])
-                if len(candidates) == 1:
-                    resolved = candidates[0]
+                # 2) key-only fallback — only when unambiguous
+                candidates = key_to_stacks.get(norm) or key_to_stacks.get(ref_key) or []
+                unique = list(dict.fromkeys(candidates))
+                if len(unique) == 1:
+                    resolved = unique[0]
+                elif len(unique) > 1:
+                    log.warning("ambiguous remote_state key=%s candidates=%s source=%s",
+                                ref_key, unique, source)
+                else:
+                    # 3) basename last resort
+                    bname = basename_key(norm)
+                    bn_unique = list(dict.fromkeys(basename_to_stacks.get(bname, [])))
+                    if len(bn_unique) == 1:
+                        resolved = bn_unique[0]
             if resolved and resolved != source:
                 edges.add((source, resolved))
 
